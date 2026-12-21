@@ -7,7 +7,7 @@ export const PARAMETRIC_LIMITS = Object.freeze({
   MAX_BIT_HOLES_TOTAL: 600,
   MAX_CLAMPS: 24,
   MAX_FINGERS_PER_EDGE: 99,
-  MAX_SLOTS: 24,
+  MAX_SLOTS: 8,
 });
 
 function assertBound(value, max, label) {
@@ -431,6 +431,13 @@ export const TEMPLATES = Object.freeze([
       const clr = num(values.clearance, convert(0.015, units), 0);
       const bitD = num(values.bitDiameter, convert(0.25, units), 0.01);
       const slotW = T + clr;
+      const pitch = W / (slots + 1);
+      const minGapBetweenSlots = Math.max(bitD, T * 0.25);
+      if (pitch - slotW < minGapBetweenSlots) {
+        throw new Error(
+          `Slots overlap or leave too little wall (${fmt(pitch - slotW, units)} < ${fmt(minGapBetweenSlots, units)} minimum between ${slots} slots across ${fmt(W, units)}). Reduce slot count or increase panel width.`,
+        );
+      }
       const slotDepth = H / 2;
       const gap = Math.max(convert(1, units), bitD * 4);
 

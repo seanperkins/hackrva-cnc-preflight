@@ -13,38 +13,60 @@ export function normalizeCode(letter, rawNum) {
   return `${letter}${String(num)}`;
 }
 
-export function stripComments(rawLine) {
+const UNMODELED_CODES = new Set([
+  'G65', 'G81', 'G82', 'G83', 'G84', 'G85', 'G86', 'G87', 'G88', 'G89', 'M98', 'M99',
+]);
+
+export function stripCommentsWithErrors(rawLine) {
   let out = '';
-  let depth = 0;
+  let inParen = false;
+  let error = null;
   for (let i = 0; i < rawLine.length; i++) {
     const ch = rawLine[i];
-    if (ch === ';' && depth === 0) break;
+    if (ch === ';' && !inParen) break;
     if (ch === '(') {
-      depth++;
+      if (inParen) {
+        error = { reason: 'nested-paren', message: 'Nested "(" inside inline comment is ambiguous across CNC controllers (GRBL closes on the first ")").' };
+      }
+      inParen = true;
       continue;
     }
     if (ch === ')') {
-      if (depth > 0) depth--;
+      inParen = false;
       continue;
     }
-    if (depth === 0) out += ch;
+    if (!inParen) out += ch;
   }
-  return out.trim();
+  if (inParen && !error) {
+    error = { reason: 'unclosed-paren', message: 'Unclosed "(" inline comment.' };
+  }
+  return { text: out.trim(), error };
+}
+
+export function stripComments(rawLine) {
+  return stripCommentsWithErrors(rawLine).text;
 }
 
 function parseWords(text) {
   const cleaned = text.replace(LINE_NUM_RE, '');
   const words = [];
+  const unknownTokens = [];
   WORD_RE.lastIndex = 0;
+  let cursor = 0;
   let match;
   while ((match = WORD_RE.exec(cleaned)) !== null) {
+    const gap = cleaned.slice(cursor, match.index).trim();
+    if (gap) unknownTokens.push(gap);
     words.push({
       letter: match[1].toUpperCase(),
       rawValue: match[2],
       value: Number(match[2]),
     });
+    cursor = WORD_RE.lastIndex;
   }
-  return words;
+  const trailing = cleaned.slice(cursor).trim();
+  if (trailing) unknownTokens.push(trailing);
+  return { words, unknownTokens };
 }
 
 function dist3D(a, b) {
@@ -280,6 +302,7 @@ export function parseGcode(source, options = {}) {
   const moves = [];
   const codes = [];
   const arcErrors = [];
+  const parseErrors = [];
   const toolChanges = [];
   const spindleEvents = [];
   const programEndLines = [];
@@ -295,10 +318,29 @@ export function parseGcode(source, options = {}) {
 
   for (let i = 0; i < lines.length; i++) {
     const lineNum = i + 1;
-    const stripped = stripComments(lines[i]);
-    if (!stripped) continue;
+    const { text: stripped, error: commentErr } = stripCommentsWithErrors(lines[i]);
+    if (commentErr) {
+      parseErrors.push({ line: lineNum, ...commentErr });
+    }
+    if (!stripped || stripped === '%') continue;
 
-    const words = parseWords(stripped);
+    if (/[#\[\]=]/.test(stripped)) {
+      parseErrors.push({
+        line: lineNum,
+        reason: 'macro-syntax',
+        message: `Macro/expression syntax cannot be statically safety-checked: "${stripped}".`,
+      });
+      continue;
+    }
+
+    const { words, unknownTokens } = parseWords(stripped);
+    if (unknownTokens.length > 0) {
+      parseErrors.push({
+        line: lineNum,
+        reason: 'unknown-token',
+        message: `Unrecognized G-code token(s): ${unknownTokens.join(' ')}.`,
+      });
+    }
     if (!words.length) continue;
 
     let axisUpdates = {};
@@ -306,8 +348,8 @@ export function parseGcode(source, options = {}) {
     let sawToolChange = false;
     let sawToolNumber = null;
 
-    // Resolve block units before converting dimensional words so F/X/Y/Z/I/J/K/R
-    // behave identically regardless of where G20/G21 appears on the line.
+    // Resolve block units and S spindle speed before dimensional/spindle events
+    // so word order within a block cannot hide errors or alter feed scaling.
     for (const w of words) {
       if (w.letter === 'G') {
         const code = normalizeCode('G', w.value);
@@ -318,14 +360,30 @@ export function parseGcode(source, options = {}) {
           state.units = 'mm';
           hasUnits = true;
         }
+      } else if (w.letter === 'S') {
+        state.rpm = w.value;
+      } else if (w.letter === 'O') {
+        parseErrors.push({
+          line: lineNum,
+          reason: 'subroutine',
+          message: `Program/subroutine O-code (${normalizeCode('O', w.value)}) cannot be statically verified.`,
+        });
       }
     }
     const activeUnits = state.units ?? defaultUnits;
+    let sawSpindleOn = false;
 
     for (const w of words) {
       if (w.letter === 'G') {
         const code = normalizeCode('G', w.value);
         codes.push({ line: lineNum, code, letter: 'G', value: w.value });
+        if (UNMODELED_CODES.has(code)) {
+          parseErrors.push({
+            line: lineNum,
+            reason: 'unmodeled-code',
+            message: `${code} is not statically simulated (canned cycle or macro call) — verify manually or expand to G0/G1 moves.`,
+          });
+        }
         if (code === 'G90') {
           state.distanceMode = 'absolute';
         } else if (code === 'G91') {
@@ -349,8 +407,16 @@ export function parseGcode(source, options = {}) {
       } else if (w.letter === 'M') {
         const code = normalizeCode('M', w.value);
         codes.push({ line: lineNum, code, letter: 'M', value: w.value });
+        if (UNMODELED_CODES.has(code)) {
+          parseErrors.push({
+            line: lineNum,
+            reason: 'unmodeled-code',
+            message: `${code} subroutine call cannot be statically simulated.`,
+          });
+        }
         if (code === 'M3' || code === 'M4') {
           state.spindleOn = true;
+          sawSpindleOn = true;
           spindleEvents.push({ line: lineNum, code, rpm: state.rpm, on: true });
         } else if (code === 'M5') {
           state.spindleOn = false;
@@ -363,8 +429,7 @@ export function parseGcode(source, options = {}) {
       } else if (w.letter === 'F') {
         state.feedMmMin = toMm(w.value, activeUnits);
       } else if (w.letter === 'S') {
-        state.rpm = w.value;
-        if (state.spindleOn) {
+        if (state.spindleOn && !sawSpindleOn) {
           spindleEvents.push({ line: lineNum, code: 'S', rpm: state.rpm, on: true });
         }
       } else if (w.letter === 'T') {
@@ -472,6 +537,7 @@ export function parseGcode(source, options = {}) {
     moves,
     codes,
     arcErrors,
+    parseErrors,
     toolChanges,
     spindleEvents,
     programEndLines,

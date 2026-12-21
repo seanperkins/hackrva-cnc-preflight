@@ -55,3 +55,9 @@ test('site/gadgets holds the 3 LoftLine gadget source files', () => {
     'hackrva-router-bit-tray.js',
   ]);
 });
+
+test('netlify.toml enforces clickjacking protection headers', () => {
+  const toml = fs.readFileSync(path.join(ROOT, 'netlify.toml'), 'utf8');
+  assert.match(toml, /frame-ancestors 'none'/);
+  assert.match(toml, /X-Frame-Options = "DENY"/);
+});

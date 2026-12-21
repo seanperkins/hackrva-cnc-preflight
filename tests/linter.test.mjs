@@ -247,6 +247,68 @@ test('regression [EXE-5]: G20/G21 applies to the whole block regardless of word 
   assert.equal(g20After.moves[1].to.x, g20Before.moves[1].to.x);
 });
 
+test('regression [EXE-4 follow-up]: vertical-plane arc catches cut-spindle-off, spoilboard-gouge, and plunge-too-fast', () => {
+  const res = validateGcode('G21 G90\nG18\nG0 Z5\nG0 X30\nG2 X90 I30 K0 F100\nM30', { machineId: 'avid-pro6096' });
+  const ids = issueIds(res);
+  assert.equal(res.summary.passed, false);
+  assert.ok(ids.has('cut-spindle-off'), `expected cut-spindle-off, got ${[...ids]}`);
+  assert.ok(ids.has('spoilboard-gouge'), `expected spoilboard-gouge, got ${[...ids]}`);
+
+  const fastRes = validateGcode('G21 G90\nM3 S16000\nG18\nG0 Z5\nG0 X30\nG2 X90 I30 K0 F3000\nM5\nM30', {
+    machineId: 'avid-pro6096',
+  });
+  assert.ok(issueIds(fastRes).has('plunge-too-fast'));
+});
+
+test('regression [PENTEST-1]: nested and unclosed parens fail closed and trailing G-code is parsed', () => {
+  const nested = validateGcode('G21 G90\nS16000 M3\nG0 Z5\n((decoy) G0 Z-50 )\nG1 X10 Z-1 F500\nG0 Z5\nM5\nM30', {
+    machineId: 'xcarve',
+  });
+  assert.equal(nested.summary.passed, false);
+  assert.ok(issueIds(nested).has('parse-error'));
+  assert.ok(issueIds(nested).has('rapid-plunge'));
+
+  const unclosed = validateGcode('G21 G90\n(unclosed comment\nG0 Z5\nM30', { machineId: 'avid-pro6096' });
+  assert.equal(unclosed.summary.passed, false);
+  assert.ok(issueIds(unclosed).has('parse-error'));
+});
+
+test('regression [PENTEST-2]: zero-move spindle, macros, unmodeled cycles, and garbage fail closed', () => {
+  const spindleOnly = validateGcode('M3 S16000', { machineId: 'avid-pro6096' });
+  assert.equal(spindleOnly.summary.passed, false);
+  assert.ok(issueIds(spindleOnly).has('no-motion'));
+  assert.ok(issueIds(spindleOnly).has('missing-units'));
+  assert.ok(issueIds(spindleOnly).has('missing-footer'));
+
+  const canned = validateGcode('G81 X10 Y10 Z-50 R0.1 F20', { machineId: 'avid-pro6096' });
+  assert.equal(canned.summary.passed, false);
+  assert.ok(issueIds(canned).has('parse-error'));
+
+  for (const bad of [
+    'G20 G90\n#1=-5.0\nS16000 M3\nG0 Z#1\nM5\nM30',
+    'G20 G90\nG0 Z[-5.0]\nM30',
+    'O100\nM98 P1\nM30',
+    'NOT VALID GCODE',
+  ]) {
+    const res = validateGcode(bad, { machineId: 'avid-pro6096' });
+    assert.equal(res.summary.passed, false, `expected fail-closed for: ${bad}`);
+    assert.ok(res.summary.errors > 0);
+  }
+});
+
+test('regression [PENTEST-3]: bare M3, same-line M3 S0 after S3000, and negative S are errors', () => {
+  const bare = validateGcode('G20 G90\nM3\nG0 Z0.5\nG1 Z-0.5 F30\nM5\nM30', { machineId: 'avid-pro6096' });
+  assert.equal(bare.issues.find((i) => i.id === 'rpm-out-of-range')?.severity, 'error');
+
+  const sameLine = validateGcode('G20 G90\nS3000\nM3 S0\nG0 Z0.5\nG1 X1 Z-0.1 F30\nM5\nM30', {
+    machineId: 'avid-pro6096',
+  });
+  assert.equal(sameLine.issues.find((i) => i.id === 'rpm-out-of-range')?.severity, 'error');
+
+  const neg = validateGcode('G20 G90\nM3 S-500\nG1 X1 F30\nM5\nM30', { machineId: 'avid-pro6096' });
+  assert.equal(neg.issues.find((i) => i.id === 'rpm-out-of-range')?.severity, 'error');
+});
+
 test('rule: plunge-too-fast catches vertical rapid-like G1 plunges', () => {
   const res = validateGcode('G21 G90\nM3 S16000\nG0 Z5\nG1 Z-5 F1200\nM5\nM30', {
     machineId: 'xcarve',

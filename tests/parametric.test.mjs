@@ -171,6 +171,28 @@ test('regression [EXE-6]: parametric generators reject unbounded counts/dimensio
   );
 });
 
+test('regression [EXE-6 follow-up]: cross-lap divider rejects overlapping slots and reliefs', () => {
+  const divider = TEMPLATES.find((t) => t.id === 'cross-lap-divider');
+  assert.throws(
+    () => divider.generate({ panelWidth: 18, panelHeight: 14, slotCount: 24, thickness: 0.75, clearance: 0.015, bitDiameter: 0.25 }, 'inch'),
+    /exceeds the safe browser limit/,
+  );
+  assert.throws(
+    () => divider.generate({ panelWidth: 6, panelHeight: 14, slotCount: 8, thickness: 0.75, clearance: 0.015, bitDiameter: 0.25 }, 'inch'),
+    /Slots overlap or leave too little wall/,
+  );
+});
+
+test('regression [PENTEST-4]: toDxfR12 rejects CR/LF and invalid DXF layer names', () => {
+  assert.throws(() => {
+    toDxfR12({
+      title: 'Injected',
+      units: 'mm',
+      entities: [{ type: 'circle', layer: 'DRILL\r\n0\r\nENDSEC\r\n0\r\nEOF', cx: 0, cy: 0, r: 5 }],
+    });
+  }, /Invalid DXF\/SVG layer name/);
+});
+
 test('toDxfR12 rejects non-finite coordinates instead of emitting NaN', () => {
   assert.throws(() => {
     toDxfR12({

@@ -282,3 +282,32 @@ test('regression [deslop #1]: hackrva-dogbone-box.js relief arcs reach slot corn
   const rightWallXs = lpts.filter(([x]) => x < maxPanelX - 0.4 && x > maxPanelX - 0.65).map(([x]) => x);
   assert.ok(leftWallXs.length > 0 && rightWallXs.length > 0, 'expected left & right slot wall vertices');
 });
+
+test('regression [PENTEST-5]: all 3 LoftLine gadgets reject unbounded loops before allocating', () => {
+  const runWithOverrides = (file, overrides) => {
+    const source = fs.readFileSync(path.join(GADGET_DIR, file), 'utf8');
+    const header = parseGadgetHeader(source);
+    const params = { ...defaultValuesForUnits(header.params, 'inch'), ...overrides };
+    const loftline = {
+      units: 'inch',
+      inch: 1,
+      mm: 1 / 25.4,
+      material: { width: 48, height: 48, thickness: 0.75, zZero: 'top', safeZ: 0.25 },
+      params,
+      layer: () => 'l0',
+      rectangle: () => 's0',
+      circle: () => 's1',
+      addShape: () => 's2',
+      path: () => ({ moveTo() { return this; }, lineTo() { return this; }, close() { return this; } }),
+      addToolpath: () => 't0',
+      message: () => {},
+    };
+    const sandbox = vm.createContext({ loftline, console: { log() {}, warn() {}, error() {} } });
+    vm.runInContext(source, sandbox, { timeout: 2000 });
+  };
+
+  assert.throws(() => runWithOverrides('hackrva-bench-dog-grid.js', { boardWidth: 50000, boardHeight: 50000, pitch: 1 }), /1600-hole safety limit/);
+  assert.throws(() => runWithOverrides('hackrva-bench-dog-grid.js', { margin: 0.1, holeDiameter: 0.75 }), /at least half/);
+  assert.throws(() => runWithOverrides('hackrva-router-bit-tray.js', { halfCount: 1e7 }), /200-hole per row limit/);
+  assert.throws(() => runWithOverrides('hackrva-dogbone-box.js', { boxWidth: 1e5, fingerWidth: 0.15 }), /99 safety limit/);
+});

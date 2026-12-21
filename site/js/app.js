@@ -1,11 +1,12 @@
-import { clear, el, parseSvgElement, triggerDownload } from './dom.js';
+import { clear, el, renderDrawingSvgElement, triggerDownload } from './dom.js';
 import { formatLength, fromMm, getMachineList, resolveMachine, toMm } from './linter/machines.js';
 import { SAMPLES } from './linter/samples.js';
 import { validateGcode } from './linter/validator.js';
 import { ToolpathViewer } from './linter/viewer.js';
-import { formatCutList, toDxfR12, toSvg } from './parametric/dxf.js';
+import { formatCutList, LAYER_COLORS, toDxfR12, toSvg } from './parametric/dxf.js';
 import { getTemplate, TEMPLATES } from './parametric/templates.js';
 
+const MAX_GCODE_FILE_BYTES = 10 * 1024 * 1024;
 const $ = (id) => document.getElementById(id);
 
 const state = {
@@ -96,29 +97,42 @@ function syncMachineDefaults(machineId, variant = undefined) {
   $('rpm-max').value = machine.rpmMax;
 }
 
+function parsePositiveInput(id, label, { allowZero = false } = {}) {
+  const raw = String($(id).value ?? '').trim();
+  if (!raw) throw new Error(`${label} cannot be blank.`);
+  const n = Number(raw);
+  if (!Number.isFinite(n) || (allowZero ? n < 0 : n <= 0)) {
+    throw new Error(`${label} must be a ${allowZero ? 'non-negative' : 'positive'} number.`);
+  }
+  return n;
+}
+
 function readLintOptions() {
   const units = $('setup-units').value === 'inch' ? 'inch' : 'mm';
   const machineId = $('machine-select').value;
   const variant = $('variant-select').value;
-  const thickness = Number($('stock-thickness').value);
-  const safeZ = Number($('safe-z').value);
-  const spoilboardAllow = Number($('spoilboard-allow').value);
-  const maxPlunge = Number($('max-plunge').value);
-  const rpmMin = Number($('rpm-min').value);
-  const rpmMax = Number($('rpm-max').value);
+  const thickness = parsePositiveInput('stock-thickness', 'Stock thickness');
+  const safeZ = parsePositiveInput('safe-z', 'Safe Z clearance', { allowZero: true });
+  const spoilboardAllow = parsePositiveInput('spoilboard-allow', 'Spoilboard allowance', { allowZero: true });
+  const maxPlunge = parsePositiveInput('max-plunge', 'Max plunge rate');
+  const rpmMin = parsePositiveInput('rpm-min', 'RPM min', { allowZero: true });
+  const rpmMax = parsePositiveInput('rpm-max', 'RPM max');
+  if (rpmMin > rpmMax) {
+    throw new Error('RPM min cannot exceed RPM max.');
+  }
 
   return {
     machineId,
     defaultUnits: units,
     zZero: $('z-zero').value === 'spoilboard' ? 'spoilboard' : 'top',
-    thicknessMm: Number.isFinite(thickness) && thickness > 0 ? toMm(thickness, units) : undefined,
-    safeZMm: Number.isFinite(safeZ) && safeZ >= 0 ? toMm(safeZ, units) : undefined,
-    spoilboardAllowanceMm: Number.isFinite(spoilboardAllow) && spoilboardAllow >= 0 ? toMm(spoilboardAllow, units) : undefined,
+    thicknessMm: toMm(thickness, units),
+    safeZMm: toMm(safeZ, units),
+    spoilboardAllowanceMm: toMm(spoilboardAllow, units),
     machineOverrides: {
       variant,
-      maxPlungeMmMin: Number.isFinite(maxPlunge) && maxPlunge > 0 ? toMm(maxPlunge, units) : undefined,
-      rpmMin: Number.isFinite(rpmMin) && rpmMin >= 0 ? rpmMin : undefined,
-      rpmMax: Number.isFinite(rpmMax) && rpmMax > 0 ? rpmMax : undefined,
+      maxPlungeMmMin: toMm(maxPlunge, units),
+      rpmMin,
+      rpmMax,
     },
   };
 }
@@ -151,7 +165,19 @@ function runLint() {
     return;
   }
 
-  const result = validateGcode(source, readLintOptions());
+  let options;
+  try {
+    options = readLintOptions();
+  } catch (err) {
+    invalidateLintResult(
+      'INVALID SETUP — Check Machine & Stock Values',
+      err instanceof Error ? err.message : String(err),
+      'verdict verdict-fail',
+    );
+    return;
+  }
+
+  const result = validateGcode(source, options);
   viewer?.setResult(result);
   renderLintResult(result);
 }
@@ -162,14 +188,14 @@ function renderLintResult(result) {
   const title = $('verdict-title');
   const sub = $('verdict-sub');
 
-  if (summary.errors > 0) {
+  if (summary.noMotion && summary.errors === 1 && issues.some((i) => i.id === 'no-motion')) {
+    banner.className = 'verdict verdict-fail';
+    title.textContent = 'NO MOVES — Nothing to Cut';
+    sub.textContent = 'Input contains no G0/G1/G2/G3 motion commands (comments or % only).';
+  } else if (summary.errors > 0) {
     banner.className = 'verdict verdict-fail';
     title.textContent = `STOP — ${summary.errors} Error${summary.errors === 1 ? '' : 's'} Found`;
     sub.textContent = `${summary.warnings} warning${summary.warnings === 1 ? '' : 's'} on ${machine.shortName}. Do not run until errors are resolved.`;
-  } else if (summary.noMotion || parsed.moves.length === 0) {
-    banner.className = 'verdict verdict-warn';
-    title.textContent = 'NO MOVES — Nothing to Cut';
-    sub.textContent = 'Input contains no G0/G1/G2/G3 motion commands (comments or % only).';
   } else if (summary.warnings > 0) {
     banner.className = 'verdict verdict-warn';
     title.textContent = `REVIEW — 0 Errors, ${summary.warnings} Warning${summary.warnings === 1 ? '' : 's'}`;
@@ -299,6 +325,16 @@ function initLinter() {
 
   const loadFile = (file) => {
     if (!file) return;
+    if (typeof file.size === 'number' && file.size > MAX_GCODE_FILE_BYTES) {
+      bumpInputSeq();
+      $('file-meta').textContent = `Rejected ${file.name} (${Math.round(file.size / 1024)} KB)`;
+      invalidateLintResult(
+        'FILE TOO LARGE — Upload Rejected',
+        `G-code file "${file.name}" exceeds the 10 MB browser safety limit.`,
+        'verdict verdict-fail',
+      );
+      return;
+    }
     const token = bumpInputSeq();
     const reader = new FileReader();
     state.activeReader = reader;
@@ -445,10 +481,8 @@ function renderTemplatePreview() {
   const suffix = state.templateUnits === 'inch' ? 'in' : 'mm';
   $('tpl-dims').textContent = `${drawing.width.toFixed(2)} × ${drawing.height.toFixed(2)} ${suffix} · ${drawing.entities.length} entities`;
 
-  const svgStr = toSvg(drawing);
   clear(preview);
-  const svgNode = parseSvgElement(svgStr);
-  if (svgNode) preview.appendChild(svgNode);
+  preview.appendChild(renderDrawingSvgElement(drawing, LAYER_COLORS));
 
   clear(cutWrap);
   const tbody = el('tbody');

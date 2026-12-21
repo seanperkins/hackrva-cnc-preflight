@@ -33,7 +33,18 @@ export function validateGcode(source, options = {}) {
 
   const issues = [];
 
-  if (!parsed.hasUnits && parsed.moves.length > 0) {
+  for (const err of parsed.parseErrors ?? []) {
+    addIssue(issues, {
+      id: 'parse-error',
+      severity: 'error',
+      line: err.line,
+      message: err.message,
+      fix: 'Remove unsupported macros/comments/unmodeled cycles or rewrite as explicit G0/G1/G2/G3 moves.',
+    });
+  }
+
+  const hasSpindleStart = parsed.spindleEvents.some((ev) => ev.on);
+  if (!parsed.hasUnits && (parsed.moves.length > 0 || hasSpindleStart)) {
     addIssue(issues, {
       id: 'missing-units',
       severity: 'error',
@@ -69,20 +80,24 @@ export function validateGcode(source, options = {}) {
     }
   }
 
-  let flaggedRpmLines = new Set();
+  const flaggedRpmErrors = new Set();
+  const flaggedRpmWarnings = new Set();
   for (const ev of parsed.spindleEvents) {
-    if (!ev.on || flaggedRpmLines.has(ev.line)) continue;
-    if (ev.rpm === 0) {
-      flaggedRpmLines.add(ev.line);
+    if (!ev.on) continue;
+    if (ev.rpm === null || !Number.isFinite(ev.rpm) || ev.rpm <= 0) {
+      if (flaggedRpmErrors.has(ev.line)) continue;
+      flaggedRpmErrors.add(ev.line);
+      const label = ev.rpm === null ? 'no active S speed (0 RPM)' : `S${ev.rpm}`;
       addIssue(issues, {
         id: 'rpm-out-of-range',
         severity: 'error',
         line: ev.line,
-        message: `Spindle turned on with S0 (0 RPM).`,
+        message: `Spindle turned on with ${label}.`,
         fix: `Set spindle speed between ${machine.rpmMin} and ${machine.rpmMax} RPM for ${machine.shortName}.`,
       });
-    } else if (ev.rpm !== null && (ev.rpm < machine.rpmMin || ev.rpm > machine.rpmMax)) {
-      flaggedRpmLines.add(ev.line);
+    } else if (ev.rpm < machine.rpmMin || ev.rpm > machine.rpmMax) {
+      if (flaggedRpmWarnings.has(ev.line) || flaggedRpmErrors.has(ev.line)) continue;
+      flaggedRpmWarnings.add(ev.line);
       addIssue(issues, {
         id: 'rpm-out-of-range',
         severity: 'warning',
@@ -180,15 +195,25 @@ export function validateGcode(source, options = {}) {
         });
       }
 
-      if (dz < -TOL_MM && move.feedMmMin !== null && move.feedMmMin > 0 && move.lengthMm > 1e-6) {
-        const verticalSpeed = move.feedMmMin * (Math.abs(dz) / move.lengthMm);
-        if (verticalSpeed > machine.maxPlungeMmMin + 0.5) {
+      if (move.feedMmMin !== null && move.feedMmMin > 0 && move.points.length >= 2) {
+        let maxPlunge = 0;
+        for (let k = 0; k < move.points.length - 1; k++) {
+          const p0 = move.points[k];
+          const p1 = move.points[k + 1];
+          const segDz = p1[2] - p0[2];
+          if (segDz >= -1e-4) continue;
+          const segLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], segDz);
+          if (segLen < 1e-6) continue;
+          const vz = move.feedMmMin * (Math.abs(segDz) / segLen);
+          if (vz > maxPlunge) maxPlunge = vz;
+        }
+        if (maxPlunge > machine.maxPlungeMmMin + 0.5) {
           addIssue(issues, {
             id: 'plunge-too-fast',
             severity: 'warning',
             line: move.line,
             moveIndex: idx,
-            message: `Vertical plunge rate (${formatFeed(verticalSpeed, moveUnits)}) exceeds safe limit (${formatFeed(machine.maxPlungeMmMin, moveUnits)}).`,
+            message: `Vertical plunge rate (${formatFeed(maxPlunge, moveUnits)}) exceeds safe limit (${formatFeed(machine.maxPlungeMmMin, moveUnits)}).`,
             fix: `Reduce plunge feedrate to ≤ ${formatFeed(machine.maxPlungeMmMin, moveUnits)} or use a ramp entry.`,
           });
         }
@@ -221,12 +246,13 @@ export function validateGcode(source, options = {}) {
   if (parsed.moves.length === 0) {
     addIssue(issues, {
       id: 'no-motion',
-      severity: 'warning',
+      severity: 'error',
       line: 1,
       message: 'No motion commands (G0/G1/G2/G3) found in this input.',
       fix: 'Check that the program contains valid CNC toolpath moves and not just comments or % delimiters.',
     });
-  } else {
+  }
+  if (parsed.finalSpindleOn || parsed.codes.length > 0) {
     const endedSpindleOn = parsed.finalSpindleOn;
     const hasProgramEnd = parsed.programEndLines.length > 0;
     if (endedSpindleOn || !hasProgramEnd) {

@@ -92,6 +92,9 @@
     var uy = dy / len;
     var count = Math.max(3, Math.floor(len / fw));
     if (count % 2 === 0) count += 1;
+    if (count > 99) {
+      throw new Error("Fingers per edge exceed the 99 safety limit (" + count + "). Increase finger width or reduce box size.");
+    }
     var seg = len / count;
     var pts = [[p0[0], p0[1]]];
     for (var i = 0; i < count; i++) {

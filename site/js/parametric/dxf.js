@@ -19,9 +19,22 @@ export const LAYER_COLORS = Object.freeze({
   DRILL: { aci: 3, hex: '#10b981' },
 });
 
+const SAFE_LAYER_RE = /^[A-Za-z0-9_-]{1,31}$/;
+const SAFE_HEX_RE = /^#[0-9a-fA-F]{3,8}$/;
+
+function sanitizeLayerName(name) {
+  const value = String(name || 'CUT_OUTSIDE');
+  if (!SAFE_LAYER_RE.test(value)) {
+    throw new Error(`Invalid DXF/SVG layer name: ${value}`);
+  }
+  return value;
+}
+
 function layerMeta(name) {
-  const preset = LAYER_COLORS[name] ?? { aci: 7, hex: '#38bdf8' };
-  return { name, ...preset };
+  const safeName = sanitizeLayerName(name);
+  const preset = LAYER_COLORS[safeName] ?? { aci: 7, hex: '#38bdf8' };
+  const hex = SAFE_HEX_RE.test(preset.hex) ? preset.hex : '#38bdf8';
+  return { name: safeName, aci: preset.aci ?? 7, hex };
 }
 
 function computeDrawingBounds(drawing) {
@@ -122,7 +135,7 @@ export function toDxfR12(drawing) {
   push(2, 'ENTITIES');
 
   for (const ent of drawing.entities) {
-    const layer = ent.layer || 'CUT_OUTSIDE';
+    const layer = sanitizeLayerName(ent.layer || 'CUT_OUTSIDE');
     if (ent.type === 'circle') {
       const r = assertFinite(ent.r, 'circle radius');
       if (r <= 0) throw new Error(`Circle radius must be positive, got ${r}`);
@@ -182,14 +195,14 @@ export function toSvg(drawing) {
     const sw = fmtNum(strokeWidth, units);
     if (ent.type === 'circle') {
       out.push(
-        `  <circle cx="${fmtNum(ent.cx, units)}" cy="${fmtNum(ent.cy, units)}" r="${fmtNum(ent.r, units)}" stroke="${meta.hex}" stroke-width="${sw}" data-layer="${escapeXml(meta.name)}" />`,
+        `  <circle cx="${fmtNum(ent.cx, units)}" cy="${fmtNum(ent.cy, units)}" r="${fmtNum(ent.r, units)}" stroke="${escapeXml(meta.hex)}" stroke-width="${sw}" data-layer="${escapeXml(meta.name)}" />`,
       );
     } else if (ent.type === 'polyline') {
       if (!ent.points || ent.points.length < 2) continue;
       const pts = ent.points.map(([x, y]) => `${fmtNum(x, units)},${fmtNum(y, units)}`).join(' ');
       const tag = ent.closed ? 'polygon' : 'polyline';
       out.push(
-        `  <${tag} points="${pts}" stroke="${meta.hex}" stroke-width="${sw}" data-layer="${escapeXml(meta.name)}" />`,
+        `  <${tag} points="${pts}" stroke="${escapeXml(meta.hex)}" stroke-width="${sw}" data-layer="${escapeXml(meta.name)}" />`,
       );
     }
   }

@@ -125,18 +125,13 @@ function installFakeDom() {
     setItem(k, v) { this.store.set(k, v); },
   };
   globalThis.FileReader = FakeFileReader;
-  globalThis.DOMParser = class {
-    parseFromString() {
-      return { documentElement: new FakeElement('svg') };
-    }
-  };
   globalThis.document = {
     documentElement: new FakeElement('html'),
     body: new FakeElement('body'),
     getElementById: (id) => byId.get(id) ?? null,
     createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
     createTextNode: (text) => ({ nodeType: 3, textContent: text }),
-    importNode: (node) => node,
   };
 
   return { byId, readers };
@@ -209,4 +204,27 @@ test('app regressions [EXE-1, EXE-2, EXE-3, EXE-6] via real initApp handlers', a
   assert.equal(byId.get('btn-dl-dxf').disabled, false);
   assert.equal(byId.get('btn-dl-svg').disabled, false);
   assert.equal(byId.get('btn-copy-cutlist').disabled, false);
+
+  // PENTEST-3: blank stock thickness / rpm-min fails closed with INVALID SETUP
+  byId.get('gcode-input').value = 'G20 G90\nS16000 M3\nG0 Z0.25\nG1 X1 F30\nM5\nM30';
+  byId.get('stock-thickness').value = '';
+  byId.get('btn-run-lint').dispatch('click');
+  assert.match(byId.get('verdict-title').textContent, /INVALID SETUP/);
+  byId.get('stock-thickness').value = '0.75';
+  byId.get('rpm-min').value = '';
+  byId.get('btn-run-lint').dispatch('click');
+  assert.match(byId.get('verdict-title').textContent, /INVALID SETUP/);
+  byId.get('rpm-min').value = '6000';
+
+  // PENTEST-5: >10 MB G-code upload is rejected before creating a FileReader
+  const readersBefore = readers.length;
+  fileInput.files = [{ name: 'HUGE.nc', size: 11 * 1024 * 1024 }];
+  fileInput.dispatch('change');
+  assert.equal(readers.length, readersBefore);
+  assert.match(byId.get('verdict-title').textContent, /FILE TOO LARGE/);
+
+  // PENTEST-4: el() ignores non-function on* attributes
+  const { el } = await import('../site/js/dom.js');
+  const safeDiv = el('div', { onclick: 'alert(1)', className: 'ok' });
+  assert.equal(safeDiv.getAttribute('onclick'), null);
 });

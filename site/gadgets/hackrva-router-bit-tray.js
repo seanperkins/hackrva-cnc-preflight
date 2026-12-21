@@ -25,8 +25,16 @@
   ];
 
   var rows = [];
+  var totalHoles = 0;
   for (var i = 0; i < specs.length; i++) {
+    if (specs[i].count > 200) {
+      throw new Error(specs[i].label + " count exceeds the 200-hole per row limit.");
+    }
+    totalHoles += specs[i].count;
     if (specs[i].count > 0) rows.push(specs[i]);
+  }
+  if (totalHoles > 600) {
+    throw new Error("Total holes and collet pockets exceed the 600 limit (" + totalHoles + ").");
   }
   if (rows.length === 0) {
     throw new Error("Set at least one bit or collet count above 0.");
