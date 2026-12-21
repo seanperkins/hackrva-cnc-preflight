@@ -155,10 +155,16 @@ test('app regressions [EXE-1, EXE-2, EXE-3, EXE-6] via real initApp handlers', a
   byId.get('btn-run-lint').dispatch('click');
   assert.match(byId.get('verdict-title').textContent, /NO MOVES/);
 
-  // EXE-3: out-of-order FileReader completions keep the newer selection (B)
+  // EXE-1/EXE-3 follow-up: pending file immediately clears prior verdict/textarea/stats
   const fileInput = byId.get('gcode-file');
   fileInput.files = [{ name: 'A.nc', size: 100 }];
   fileInput.dispatch('change');
+  assert.equal(byId.get('gcode-input').value, '');
+  assert.match(byId.get('verdict-title').textContent, /Loading File/);
+  assert.equal(byId.get('stat-moves').textContent, '0');
+  byId.get('btn-run-lint').dispatch('click');
+  assert.match(byId.get('verdict-title').textContent, /Loading File/);
+
   fileInput.files = [{ name: 'B.nc', size: 200 }];
   fileInput.dispatch('change');
   const [readerA, readerB] = readers.slice(-2);
@@ -177,13 +183,19 @@ test('app regressions [EXE-1, EXE-2, EXE-3, EXE-6] via real initApp handlers', a
   assert.equal(byId.get('gcode-input').value, '');
   assert.equal(byId.get('file-meta').textContent, 'No file loaded');
 
-  // EXE-3: FileReader error surfaces a readable failure verdict
+  // EXE-3: FileReader error clears source and stays failed when Run is clicked
+  byId.get('btn-sample-clean').dispatch('click');
+  assert.match(byId.get('verdict-title').textContent, /PASS/);
   fileInput.files = [{ name: 'BROKEN.nc', size: 400 }];
   fileInput.dispatch('change');
   const readerBroken = readers[readers.length - 1];
   readerBroken.fail();
+  assert.equal(byId.get('gcode-input').value, '');
   assert.match(byId.get('verdict-title').textContent, /FILE READ FAILED/);
   assert.match(byId.get('file-meta').textContent, /BROKEN\.nc/);
+  byId.get('btn-run-lint').dispatch('click');
+  assert.match(byId.get('verdict-title').textContent, /FILE READ FAILED/);
+  assert.equal(byId.get('stat-moves').textContent, '0');
 
   // EXE-6: Router Bit Tray 1e9 count shows recoverable error and disables exports
   const chips = byId.get('template-picker').children;
@@ -207,6 +219,7 @@ test('app regressions [EXE-1, EXE-2, EXE-3, EXE-6] via real initApp handlers', a
 
   // PENTEST-3: blank stock thickness / rpm-min fails closed with INVALID SETUP
   byId.get('gcode-input').value = 'G20 G90\nS16000 M3\nG0 Z0.25\nG1 X1 F30\nM5\nM30';
+  byId.get('gcode-input').dispatch('input');
   byId.get('stock-thickness').value = '';
   byId.get('btn-run-lint').dispatch('click');
   assert.match(byId.get('verdict-title').textContent, /INVALID SETUP/);
@@ -216,12 +229,18 @@ test('app regressions [EXE-1, EXE-2, EXE-3, EXE-6] via real initApp handlers', a
   assert.match(byId.get('verdict-title').textContent, /INVALID SETUP/);
   byId.get('rpm-min').value = '6000';
 
-  // PENTEST-5: >10 MB G-code upload is rejected before creating a FileReader
+  // PENTEST-5 / EXE-1/EXE-3 follow-up: >10 MB upload clears source and stays rejected on Run
+  byId.get('btn-sample-clean').dispatch('click');
+  assert.match(byId.get('verdict-title').textContent, /PASS/);
   const readersBefore = readers.length;
   fileInput.files = [{ name: 'HUGE.nc', size: 11 * 1024 * 1024 }];
   fileInput.dispatch('change');
   assert.equal(readers.length, readersBefore);
+  assert.equal(byId.get('gcode-input').value, '');
   assert.match(byId.get('verdict-title').textContent, /FILE TOO LARGE/);
+  byId.get('btn-run-lint').dispatch('click');
+  assert.match(byId.get('verdict-title').textContent, /FILE TOO LARGE/);
+  assert.equal(byId.get('stat-moves').textContent, '0');
 
   // PENTEST-4: el() ignores non-function on* attributes
   const { el } = await import('../site/js/dom.js');

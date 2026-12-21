@@ -12,6 +12,7 @@ const $ = (id) => document.getElementById(id);
 const state = {
   inputSeq: 0,
   activeReader: null,
+  sourceBlocked: null,
   templateId: TEMPLATES[0].id,
   templateUnits: 'inch',
   templateValues: {},
@@ -156,6 +157,14 @@ function invalidateLintResult(title, sub, verdictClass = 'verdict verdict-idle')
 }
 
 function runLint() {
+  if (state.sourceBlocked) {
+    invalidateLintResult(
+      state.sourceBlocked.title,
+      state.sourceBlocked.sub,
+      state.sourceBlocked.verdictClass,
+    );
+    return;
+  }
   const source = $('gcode-input').value;
   if (!source.trim()) {
     invalidateLintResult(
@@ -260,6 +269,7 @@ function formatDuration(minutes) {
 
 function bumpInputSeq() {
   state.inputSeq += 1;
+  state.sourceBlocked = null;
   if (state.activeReader) {
     try {
       state.activeReader.abort?.();
@@ -327,21 +337,33 @@ function initLinter() {
     if (!file) return;
     if (typeof file.size === 'number' && file.size > MAX_GCODE_FILE_BYTES) {
       bumpInputSeq();
+      const blocked = {
+        title: 'FILE TOO LARGE — Upload Rejected',
+        sub: `G-code file "${file.name}" exceeds the 10 MB browser safety limit.`,
+        verdictClass: 'verdict verdict-fail',
+      };
+      state.sourceBlocked = blocked;
+      $('gcode-input').value = '';
       $('file-meta').textContent = `Rejected ${file.name} (${Math.round(file.size / 1024)} KB)`;
-      invalidateLintResult(
-        'FILE TOO LARGE — Upload Rejected',
-        `G-code file "${file.name}" exceeds the 10 MB browser safety limit.`,
-        'verdict verdict-fail',
-      );
+      invalidateLintResult(blocked.title, blocked.sub, blocked.verdictClass);
       return;
     }
     const token = bumpInputSeq();
     const reader = new FileReader();
     state.activeReader = reader;
+    const pending = {
+      title: 'Loading File…',
+      sub: `Reading "${file.name}" locally in your browser.`,
+      verdictClass: 'verdict verdict-idle',
+    };
+    state.sourceBlocked = pending;
+    $('gcode-input').value = '';
     $('file-meta').textContent = `Loading ${file.name}…`;
+    invalidateLintResult(pending.title, pending.sub, pending.verdictClass);
     reader.onload = () => {
       if (token !== state.inputSeq) return;
       state.activeReader = null;
+      state.sourceBlocked = null;
       $('gcode-input').value = String(reader.result ?? '');
       $('file-meta').textContent = `${file.name} (${Math.round(file.size / 1024)} KB)`;
       runLint();
@@ -349,12 +371,15 @@ function initLinter() {
     reader.onerror = () => {
       if (token !== state.inputSeq) return;
       state.activeReader = null;
+      const failed = {
+        title: 'FILE READ FAILED — Could Not Open File',
+        sub: `Unable to read "${file.name}". Check file permissions and try again.`,
+        verdictClass: 'verdict verdict-fail',
+      };
+      state.sourceBlocked = failed;
+      $('gcode-input').value = '';
       $('file-meta').textContent = `Failed to read ${file.name}`;
-      invalidateLintResult(
-        'FILE READ FAILED — Could Not Open File',
-        `Unable to read "${file.name}". Check file permissions and try again.`,
-        'verdict verdict-fail',
-      );
+      invalidateLintResult(failed.title, failed.sub, failed.verdictClass);
     };
     reader.readAsText(file);
   };
