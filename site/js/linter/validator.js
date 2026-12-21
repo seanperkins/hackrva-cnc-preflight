@@ -195,18 +195,8 @@ export function validateGcode(source, options = {}) {
         });
       }
 
-      if (move.feedMmMin !== null && move.feedMmMin > 0 && move.points.length >= 2) {
-        let maxPlunge = 0;
-        for (let k = 0; k < move.points.length - 1; k++) {
-          const p0 = move.points[k];
-          const p1 = move.points[k + 1];
-          const segDz = p1[2] - p0[2];
-          if (segDz >= -1e-4) continue;
-          const segLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], segDz);
-          if (segLen < 1e-6) continue;
-          const vz = move.feedMmMin * (Math.abs(segDz) / segLen);
-          if (vz > maxPlunge) maxPlunge = vz;
-        }
+      if (move.feedMmMin !== null && move.feedMmMin > 0 && move.maxDownwardRatio > 0) {
+        const maxPlunge = move.feedMmMin * move.maxDownwardRatio;
         if (maxPlunge > machine.maxPlungeMmMin + 0.5) {
           addIssue(issues, {
             id: 'plunge-too-fast',

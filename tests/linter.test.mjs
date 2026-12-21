@@ -309,6 +309,25 @@ test('regression [PENTEST-3]: bare M3, same-line M3 S0 after S3000, and negative
   assert.equal(neg.issues.find((i) => i.id === 'rpm-out-of-range')?.severity, 'error');
 });
 
+test('regression [chaos #1 analytic plunge]: G18/G19 vertical tangent exceeds plunge limit even on small arcs', () => {
+  const res = validateGcode('G21 G90\nM3 S16000\nG0 Z1\nG18\nG2 X0 Z1 I0 K-2 F1600\nM5\nM30', {
+    machineId: 'avid-pro6096',
+  });
+  assert.ok(issueIds(res).has('plunge-too-fast'), `expected plunge-too-fast, got ${[...issueIds(res)]}`);
+  const arcMove = res.parsed.moves[1];
+  assert.ok(Math.abs(arcMove.maxDownwardRatio - 1) < 1e-9, `expected exact vertical tangent ratio 1, got ${arcMove.maxDownwardRatio}`);
+});
+
+test('regression [chaos #3]: bare CR line endings split cleanly and duplicate axis words fail closed', () => {
+  const crRes = validateGcode('G21 G90\rG0 Z5\rG0 Z-30\rG0 Z5\rM5\rM30', { machineId: 'avid-pro6096' });
+  assert.equal(crRes.parsed.moves.length, 3);
+  assert.ok(issueIds(crRes).has('rapid-plunge'));
+
+  const dupRes = validateGcode('G21 G90\nG0 Z-30 Z5\nM5\nM30', { machineId: 'avid-pro6096' });
+  assert.equal(dupRes.summary.passed, false);
+  assert.ok(issueIds(dupRes).has('parse-error'));
+});
+
 test('rule: plunge-too-fast catches vertical rapid-like G1 plunges', () => {
   const res = validateGcode('G21 G90\nM3 S16000\nG0 Z5\nG1 Z-5 F1200\nM5\nM30', {
     machineId: 'xcarve',

@@ -79,6 +79,18 @@ const PLANE_AXES = Object.freeze({
   YZ: { u: 'y', v: 'z', w: 'x', offU: 'j', offV: 'k', label: 'J/K' },
 });
 
+function angleInSweep(baseAngle, a0, sweep) {
+  let delta = baseAngle - a0;
+  if (sweep >= 0) {
+    while (delta < 0) delta += Math.PI * 2;
+    while (delta >= Math.PI * 2) delta -= Math.PI * 2;
+    return delta <= sweep ? delta : null;
+  }
+  while (delta > 0) delta -= Math.PI * 2;
+  while (delta <= -Math.PI * 2) delta += Math.PI * 2;
+  return delta >= sweep ? delta : null;
+}
+
 function buildArc({ from, to, plane, arcOffsetsMm, rMm, clockwise, arcDistanceMode, units, line }) {
   const spec = PLANE_AXES[plane] ?? PLANE_AXES.XY;
   const offUMm = arcOffsetsMm[spec.offU] ?? null;
@@ -217,33 +229,36 @@ function buildArc({ from, to, plane, arcOffsetsMm, rMm, clockwise, arcDistanceMo
   }
   const arcLen = Math.abs(sweep) * radius;
   const dw = tw - fw;
+  const lengthMm = Math.hypot(arcLen, dw);
   const extrema = [[from.x, from.y, from.z], [to.x, to.y, to.z]];
   const stepDir = sweep >= 0 ? 1 : -1;
   for (const baseAngle of [0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2]) {
-    let delta = baseAngle - a0;
-    if (stepDir > 0) {
-      while (delta < 0) delta += Math.PI * 2;
-      while (delta >= Math.PI * 2) delta -= Math.PI * 2;
-      if (delta <= sweep) {
-        const t = sweep === 0 ? 0 : delta / sweep;
-        const pt = {
-          [spec.u]: cu + radius * Math.cos(baseAngle),
-          [spec.v]: cv + radius * Math.sin(baseAngle),
-          [spec.w]: fw + dw * t,
-        };
-        extrema.push([pt.x, pt.y, pt.z]);
-      }
+    const delta = angleInSweep(baseAngle, a0, sweep);
+    if (delta !== null) {
+      const t = sweep === 0 ? 0 : delta / sweep;
+      const pt = {
+        [spec.u]: cu + radius * Math.cos(baseAngle),
+        [spec.v]: cv + radius * Math.sin(baseAngle),
+        [spec.w]: fw + dw * t,
+      };
+      extrema.push([pt.x, pt.y, pt.z]);
+    }
+  }
+  let maxDownwardRatio = 0;
+  if (lengthMm > 1e-9 && Math.abs(sweep) > 1e-9) {
+    if (plane === 'XY') {
+      maxDownwardRatio = dw < 0 ? Math.abs(dw) / lengthMm : 0;
     } else {
-      while (delta > 0) delta -= Math.PI * 2;
-      while (delta <= -Math.PI * 2) delta += Math.PI * 2;
-      if (delta >= sweep) {
-        const t = sweep === 0 ? 0 : delta / sweep;
-        const pt = {
-          [spec.u]: cu + radius * Math.cos(baseAngle),
-          [spec.v]: cv + radius * Math.sin(baseAngle),
-          [spec.w]: fw + dw * t,
-        };
-        extrema.push([pt.x, pt.y, pt.z]);
+      const lenPerRad = lengthMm / Math.abs(sweep);
+      const tangentAt = (theta) => (plane === 'XZ'
+        ? (radius * stepDir * Math.sin(theta)) / lenPerRad
+        : (-radius * stepDir * Math.cos(theta)) / lenPerRad);
+      maxDownwardRatio = Math.max(0, tangentAt(a0), tangentAt(a0 + sweep));
+      const peakAngle = plane === 'XZ'
+        ? (stepDir > 0 ? Math.PI / 2 : (3 * Math.PI) / 2)
+        : (stepDir > 0 ? Math.PI : 0);
+      if (isFullCircle || angleInSweep(peakAngle, a0, sweep) !== null) {
+        maxDownwardRatio = Math.max(maxDownwardRatio, radius / lenPerRad);
       }
     }
   }
@@ -251,7 +266,8 @@ function buildArc({ from, to, plane, arcOffsetsMm, rMm, clockwise, arcDistanceMo
     error: null,
     points,
     extrema,
-    lengthMm: Math.hypot(arcLen, dw),
+    maxDownwardRatio,
+    lengthMm,
   };
 }
 
@@ -283,7 +299,7 @@ function finalizeBounds(b) {
 export function parseGcode(source, options = {}) {
   const defaultUnits = options.defaultUnits === 'inch' ? 'inch' : 'mm';
   const rapidRateMmMin = options.rapidRateMmMin > 0 ? options.rapidRateMmMin : DEFAULT_RAPID_MM_MIN;
-  const lines = String(source ?? '').split(/\r?\n/);
+  const lines = String(source ?? '').split(/\r\n|\r|\n/);
 
   const state = {
     units: null,
@@ -436,7 +452,15 @@ export function parseGcode(source, options = {}) {
         sawToolNumber = Math.round(w.value);
         state.tool = sawToolNumber;
       } else if (w.letter === 'X' || w.letter === 'Y' || w.letter === 'Z') {
-        axisUpdates[w.letter.toLowerCase()] = w.value;
+        const axisKey = w.letter.toLowerCase();
+        if (axisKey in axisUpdates) {
+          parseErrors.push({
+            line: lineNum,
+            reason: 'duplicate-axis',
+            message: `Duplicate axis word "${w.letter}" in the same block.`,
+          });
+        }
+        axisUpdates[axisKey] = w.value;
       } else if (w.letter === 'I' || w.letter === 'J' || w.letter === 'K' || w.letter === 'R') {
         arcUpdates[w.letter.toLowerCase()] = w.value;
       }
@@ -473,6 +497,9 @@ export function parseGcode(source, options = {}) {
       let points = [[from.x, from.y, from.z], [to.x, to.y, to.z]];
       let boundsPts = points;
       let lengthMm = dist3D(from, to);
+      let maxDownwardRatio = (to.z - from.z) < 0 && lengthMm > 1e-9
+        ? Math.abs(to.z - from.z) / lengthMm
+        : 0;
 
       if (type === 'G2' || type === 'G3') {
         const arcOffsetsMm = {
@@ -493,6 +520,7 @@ export function parseGcode(source, options = {}) {
         });
         points = arc.points;
         if (arc.extrema) boundsPts = points.concat(arc.extrema);
+        if (typeof arc.maxDownwardRatio === 'number') maxDownwardRatio = arc.maxDownwardRatio;
         lengthMm = arc.lengthMm;
         if (arc.error) {
           arcErrors.push({ ...arc.error, moveIndex: moves.length });
@@ -512,6 +540,7 @@ export function parseGcode(source, options = {}) {
         from,
         to,
         minZ: moveMinZ,
+        maxDownwardRatio,
         points,
         lengthMm,
         feedMmMin: state.feedMmMin,
