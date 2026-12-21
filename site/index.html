@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'none'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none';">
+  <title>HackRVA CNC Pre-Flight &amp; Parametric Templates</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge" aria-hidden="true">HRV</div>
+      <div>
+        <h1>HackRVA CNC Pre-Flight</h1>
+        <p class="subtitle">Offline G-code safety linter &amp; parametric DXF/SVG templates</p>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <button type="button" id="btn-gadgets" class="btn btn-secondary" aria-expanded="false" aria-controls="gadgets-drawer">
+        LoftLine Gadgets
+      </button>
+      <button type="button" id="btn-theme" class="btn btn-ghost" aria-label="Toggle light or dark theme">
+        Light Mode
+      </button>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Tool sections">
+    <button
+      type="button"
+      role="tab"
+      id="tab-linter"
+      class="tab is-active"
+      aria-selected="true"
+      aria-controls="panel-linter"
+      tabindex="0"
+    >
+      G-Code Pre-Flight Linter
+    </button>
+    <button
+      type="button"
+      role="tab"
+      id="tab-templates"
+      class="tab"
+      aria-selected="false"
+      aria-controls="panel-templates"
+      tabindex="-1"
+    >
+      Parametric Templates (DXF / SVG)
+    </button>
+  </nav>
+
+  <aside id="gadgets-drawer" class="drawer" hidden aria-label="LoftLine Gadgets downloads">
+    <div class="drawer-header">
+      <div>
+        <h2>LoftLine JavaScript Gadgets</h2>
+        <p class="muted">Install via <strong>Gadgets &gt; Open Gadgets Folder</strong>, copy files in, then run <strong>Gadgets &gt; Reload Gadgets</strong>.</p>
+      </div>
+      <button type="button" id="btn-gadgets-close" class="btn btn-ghost" aria-label="Close LoftLine Gadgets drawer">Close</button>
+    </div>
+    <div class="gadget-grid">
+      <a class="gadget-card" href="./gadgets/hackrva-bench-dog-grid.js" download="hackrva-bench-dog-grid.js">
+        <strong>Bench Dog Grid</strong>
+        <span>20 mm or 3/4" MFT hole matrix + perimeter &amp; drill/pocket toolpaths</span>
+        <span class="gadget-dl">Download .js</span>
+      </a>
+      <a class="gadget-card" href="./gadgets/hackrva-router-bit-tray.js" download="hackrva-router-bit-tray.js">
+        <strong>Router Bit &amp; Collet Tray</strong>
+        <span>1/2", 1/4", 1/8" shank holes + ER20 collet pockets</span>
+        <span class="gadget-dl">Download .js</span>
+      </a>
+      <a class="gadget-card" href="./gadgets/hackrva-dogbone-box.js" download="hackrva-dogbone-box.js">
+        <strong>Dogbone Finger-Joint Box</strong>
+        <span>5 or 6 interlocking panels with CNC corner reliefs</span>
+        <span class="gadget-dl">Download .js</span>
+      </a>
+    </div>
+  </aside>
+
+  <main class="main">
+    <section id="panel-linter" class="panel" role="tabpanel" aria-labelledby="tab-linter">
+      <div class="linter-layout">
+        <div class="card controls-col">
+          <div class="section-head">
+            <h2>Machine &amp; Stock Setup</h2>
+            <span class="offline-pill">100% Local / No Upload</span>
+          </div>
+
+          <div class="field-grid">
+            <label class="field span-2">
+              <span>Machine Profile</span>
+              <select id="machine-select"></select>
+            </label>
+
+            <label class="field" id="variant-wrap" hidden>
+              <span>Bed Variant</span>
+              <select id="variant-select">
+                <option value="750">750 × 750 × 65 mm</option>
+                <option value="1000">1000 × 1000 × 65 mm</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Z-Zero Reference</span>
+              <select id="z-zero">
+                <option value="top">Material Top</option>
+                <option value="spoilboard">Spoilboard / Bed</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Setup Units</span>
+              <select id="setup-units">
+                <option value="inch">Inches (in)</option>
+                <option value="mm">Millimeters (mm)</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Stock Thickness</span>
+              <input id="stock-thickness" type="number" step="0.01" min="0.01" value="0.75">
+            </label>
+
+            <label class="field">
+              <span>Safe Z Clearance</span>
+              <input id="safe-z" type="number" step="0.05" min="0" value="0.25">
+            </label>
+
+            <label class="field">
+              <span>Spoilboard Allowance</span>
+              <input id="spoilboard-allow" type="number" step="0.005" min="0" value="0.02">
+            </label>
+
+            <label class="field">
+              <span>Max Plunge Rate</span>
+              <input id="max-plunge" type="number" step="1" min="1" value="60">
+            </label>
+
+            <label class="field">
+              <span>RPM Min</span>
+              <input id="rpm-min" type="number" step="500" min="0" value="6000">
+            </label>
+
+            <label class="field">
+              <span>RPM Max</span>
+              <input id="rpm-max" type="number" step="500" min="100" value="24000">
+            </label>
+          </div>
+
+          <div class="sample-row">
+            <button type="button" id="btn-sample-clean" class="btn btn-secondary">Load Clean Avid Sign</button>
+            <button type="button" id="btn-sample-horror" class="btn btn-danger-outline">Load Shop Horror Show</button>
+            <label class="btn btn-ghost file-label">
+              Open G-Code File
+              <input id="gcode-file" type="file" accept=".nc,.gcode,.tap,.ngc,.txt,.cnc">
+            </label>
+          </div>
+
+          <label class="field gcode-field">
+            <span class="gcode-label-row">
+              <span>G-Code Program</span>
+              <span id="file-meta" class="muted">No file loaded</span>
+            </span>
+            <textarea
+              id="gcode-input"
+              spellcheck="false"
+              placeholder="Paste G-code here, drop a file onto this box, or load a sample above..."
+            ></textarea>
+          </label>
+
+          <div class="action-row">
+            <button type="button" id="btn-run-lint" class="btn btn-primary">Run Pre-Flight Check</button>
+            <button type="button" id="btn-clear-gcode" class="btn btn-ghost">Clear</button>
+          </div>
+        </div>
+
+        <div class="results-col">
+          <div id="verdict-banner" class="verdict verdict-idle" role="status" aria-live="polite">
+            <strong id="verdict-title">Ready to Check</strong>
+            <span id="verdict-sub">Select a HackRVA machine and load G-code to inspect safety checks.</span>
+          </div>
+
+          <div class="stats-strip" id="stats-strip">
+            <div class="stat"><span class="stat-label">Errors</span><strong id="stat-errors">0</strong></div>
+            <div class="stat"><span class="stat-label">Warnings</span><strong id="stat-warnings">0</strong></div>
+            <div class="stat"><span class="stat-label">Moves</span><strong id="stat-moves">0</strong></div>
+            <div class="stat"><span class="stat-label">Est. Time</span><strong id="stat-time">—</strong></div>
+            <div class="stat"><span class="stat-label">Cut Dist</span><strong id="stat-cut">—</strong></div>
+            <div class="stat"><span class="stat-label">Z Range</span><strong id="stat-z">—</strong></div>
+          </div>
+
+          <div class="card viewer-card">
+            <div class="viewer-toolbar">
+              <div class="legend">
+                <span><i class="swatch swatch-cut"></i>Cut</span>
+                <span><i class="swatch swatch-rapid"></i>Rapid</span>
+                <span><i class="swatch swatch-error"></i>Error</span>
+                <span><i class="swatch swatch-warn"></i>Warning</span>
+              </div>
+              <div class="zoom-controls">
+                <button type="button" id="btn-zoom-in" class="btn btn-xs" aria-label="Zoom in">+</button>
+                <button type="button" id="btn-zoom-out" class="btn btn-xs" aria-label="Zoom out">−</button>
+                <button type="button" id="btn-zoom-fit" class="btn btn-xs">Fit</button>
+              </div>
+            </div>
+            <div class="canvas-wrap">
+              <canvas id="toolpath-canvas" aria-label="2D XY toolpath and Z-depth profile preview"></canvas>
+            </div>
+          </div>
+
+          <div class="card issues-card">
+            <div class="section-head">
+              <h2>Pre-Flight Findings</h2>
+              <span id="issues-hint" class="muted">Click any item to highlight its move</span>
+            </div>
+            <ul id="issues-list" class="issues-list"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-templates" class="panel" role="tabpanel" aria-labelledby="tab-templates" hidden>
+      <div class="templates-layout">
+        <div class="card controls-col">
+          <div class="section-head">
+            <h2>Parametric Shop Templates</h2>
+            <div class="unit-switch" role="group" aria-label="Template units">
+              <button type="button" id="tpl-unit-in" class="btn btn-xs is-active">in</button>
+              <button type="button" id="tpl-unit-mm" class="btn btn-xs">mm</button>
+            </div>
+          </div>
+
+          <div id="template-picker" class="template-picker"></div>
+
+          <div class="section-head">
+            <h3 id="tpl-title">Template Parameters</h3>
+          </div>
+          <p id="tpl-desc" class="muted tpl-desc"></p>
+
+          <div id="template-params" class="field-grid"></div>
+
+          <div class="action-row">
+            <button type="button" id="btn-dl-dxf" class="btn btn-primary">Download DXF (R12)</button>
+            <button type="button" id="btn-dl-svg" class="btn btn-secondary">Download SVG (1:1)</button>
+            <button type="button" id="btn-copy-cutlist" class="btn btn-ghost">Copy Cut List</button>
+          </div>
+        </div>
+
+        <div class="results-col">
+          <div class="card preview-card">
+            <div class="viewer-toolbar">
+              <div class="legend">
+                <span><i class="swatch swatch-outside"></i>CUT_OUTSIDE</span>
+                <span><i class="swatch swatch-inside"></i>CUT_INSIDE</span>
+                <span><i class="swatch swatch-pocket"></i>POCKET</span>
+                <span><i class="swatch swatch-drill"></i>DRILL</span>
+              </div>
+              <span id="tpl-dims" class="muted mono"></span>
+            </div>
+            <div id="svg-preview" class="svg-preview"></div>
+          </div>
+
+          <div class="card">
+            <div class="section-head">
+              <h2>Cut List &amp; Relief Summary</h2>
+            </div>
+            <div id="cutlist-wrap"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Built for HackRVA Makerspace (Richmond, VA) · Zero external dependencies · Runs 100% offline in your browser.</span>
+    <span class="muted">Always double-check workholding, bit tightness, dust collection, and Z-zero before pressing Cycle Start.</span>
+  </footer>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { applyDogbones, computeDogboneCorner, polygonSignedArea } from '../site/js/parametric/dogbone.js';
+import { formatCutList, toDxfR12, toSvg } from '../site/js/parametric/dxf.js';
+import { TEMPLATES } from '../site/js/parametric/templates.js';
+
+function assertValidDxfR12(dxfText, expectedInsUnits) {
+  assert.ok(dxfText.includes('HEADER'), 'DXF missing HEADER');
+  assert.ok(dxfText.includes('AC1009'), 'DXF missing AC1009 R12 version');
+  assert.ok(dxfText.includes(`$INSUNITS\r\n70\r\n${expectedInsUnits}`), `DXF missing $INSUNITS ${expectedInsUnits}`);
+  assert.ok(dxfText.includes('TABLES'), 'DXF missing TABLES');
+  assert.ok(dxfText.includes('ENTITIES'), 'DXF missing ENTITIES');
+  assert.ok(dxfText.trimEnd().endsWith('EOF'), 'DXF missing trailing EOF');
+  assert.ok(!dxfText.includes('NaN'), 'DXF contains NaN');
+  assert.ok(!dxfText.includes('Infinity'), 'DXF contains Infinity');
+
+  const lines = dxfText.split(/\r?\n/);
+  const sectionStarts = lines.filter((l) => l === 'SECTION').length;
+  const sectionEnds = lines.filter((l) => l === 'ENDSEC').length;
+  assert.equal(sectionStarts, sectionEnds, 'DXF SECTION / ENDSEC mismatch');
+
+  const polyCount = lines.filter((l) => l === 'POLYLINE').length;
+  const seqEndCount = lines.filter((l) => l === 'SEQEND').length;
+  assert.equal(polyCount, seqEndCount, 'DXF POLYLINE / SEQEND mismatch');
+}
+
+function assertValidSvg(svgText) {
+  assert.ok(svgText.startsWith('<svg '), 'SVG missing root tag');
+  assert.ok(svgText.includes('xmlns="http://www.w3.org/2000/svg"'));
+  assert.ok(svgText.trimEnd().endsWith('</svg>'));
+  assert.ok(!svgText.includes('NaN'), 'SVG contains NaN');
+  assert.ok(!svgText.includes('Infinity'), 'SVG contains Infinity');
+}
+
+test('computeDogboneCorner places arc center exactly r from a 90° internal corner', () => {
+  const prev = [0, 0];
+  const curr = [2, 0];
+  const next = [2, -2];
+  const bitD = 0.25;
+  const r = bitD / 2;
+
+  const relief = computeDogboneCorner(prev, curr, next, bitD, { orientation: 1, overcutFactor: 0 });
+  assert.ok(relief, 'expected concave corner relief');
+  const distToCorner = Math.hypot(relief.center[0] - curr[0], relief.center[1] - curr[1]);
+  assert.ok(Math.abs(distToCorner - r) < 1e-9, `expected center distance ${r}, got ${distToCorner}`);
+  assert.ok(Math.abs(Math.hypot(relief.entry[0] - relief.center[0], relief.entry[1] - relief.center[1]) - r) < 1e-9);
+  assert.ok(Math.abs(Math.hypot(relief.exit[0] - relief.center[0], relief.exit[1] - relief.center[1]) - r) < 1e-9);
+  assert.ok(relief.arcPoints.length >= 6);
+});
+
+test('applyDogbones detects only concave corners on notched CCW polygon', () => {
+  // L-shaped CCW outer contour: 5 convex corners + 1 concave corner at (5, 5)
+  const lShape = [
+    [0, 0],
+    [10, 0],
+    [10, 5],
+    [5, 5],
+    [5, 10],
+    [0, 10],
+  ];
+  assert.ok(polygonSignedArea(lShape) > 0);
+  const res = applyDogbones(lShape, 0.25);
+  assert.equal(res.reliefs.length, 1);
+  assert.deepEqual(res.reliefs[0].corner, [5, 5]);
+});
+
+test('all 5 templates produce valid DXF R12, SVG, and cut lists in both inches and mm', () => {
+  assert.equal(TEMPLATES.length, 5);
+
+  for (const tpl of TEMPLATES) {
+    for (const units of ['inch', 'mm']) {
+      const values = {};
+      for (const p of tpl.params) {
+        values[p.key] = units === 'inch' ? p.defaultIn : p.defaultMm;
+      }
+      const drawing = tpl.generate(values, units);
+      assert.ok(drawing.entities.length >= 2, `${tpl.id} (${units}) should draw entities`);
+      assert.ok(drawing.width > 0 && drawing.height > 0);
+      assert.ok(drawing.cutList.length >= 1);
+
+      const dxf = toDxfR12(drawing);
+      assertValidDxfR12(dxf, units === 'inch' ? 1 : 4);
+
+      const svg = toSvg(drawing);
+      assertValidSvg(svg);
+
+      const cutList = formatCutList(drawing);
+      assert.ok(cutList.includes(tpl.name));
+    }
+  }
+});
+
+test('dogbone box supports 5-panel open top and 6-panel closed lid with reliefs', () => {
+  const box = TEMPLATES.find((t) => t.id === 'dogbone-finger-box');
+  const open = box.generate({ boxWidth: 10, boxDepth: 6, boxHeight: 4, thickness: 0.5, fingerWidth: 1, clearance: 0.01, bitDiameter: 0.25, includeLid: 0 }, 'inch');
+  const closed = box.generate({ boxWidth: 10, boxDepth: 6, boxHeight: 4, thickness: 0.5, fingerWidth: 1, clearance: 0.01, bitDiameter: 0.25, includeLid: 1 }, 'inch');
+  assert.equal(open.entities.length, 5);
+  assert.equal(closed.entities.length, 6);
+  const reliefRow = closed.cutList.find((r) => r.item.includes('Dogbone'));
+  assert.ok(reliefRow && reliefRow.qty > 0, 'expected dogbone reliefs on box panels');
+});
+
+test('toDxfR12 rejects non-finite coordinates instead of emitting NaN', () => {
+  assert.throws(() => {
+    toDxfR12({
+      title: 'Bad',
+      units: 'mm',
+      entities: [{ type: 'circle', layer: 'DRILL', cx: Number.NaN, cy: 0, r: 5 }],
+    });
+  }, /Invalid DXF\/SVG coordinate/);
+});
