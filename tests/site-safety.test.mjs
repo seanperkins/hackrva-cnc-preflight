@@ -39,7 +39,6 @@ test('site/index.html declares strict offline CSP and zero external assets', () 
 test('all JS files pass Node syntax check', () => {
   const jsFiles = [
     ...walkFiles(SITE).filter((f) => f.endsWith('.js')),
-    ...walkFiles(path.join(ROOT, 'loftline-gadgets')).filter((f) => f.endsWith('.js')),
     ...walkFiles(path.join(ROOT, 'tests')).filter((f) => f.endsWith('.mjs')),
   ];
   for (const file of jsFiles) {
@@ -47,16 +46,12 @@ test('all JS files pass Node syntax check', () => {
   }
 });
 
-test('site/gadgets mirrors loftline-gadgets byte-for-byte', () => {
-  const srcDir = path.join(ROOT, 'loftline-gadgets');
-  const mirrorDir = path.join(SITE, 'gadgets');
-  const files = fs.readdirSync(srcDir).filter((f) => f.endsWith('.js'));
-  assert.equal(files.length, 3);
-  for (const f of files) {
-    assert.equal(
-      fs.readFileSync(path.join(mirrorDir, f), 'utf8'),
-      fs.readFileSync(path.join(srcDir, f), 'utf8'),
-      `site/gadgets/${f} drifted from loftline-gadgets/${f}`,
-    );
-  }
+test('site/gadgets holds the 3 LoftLine gadget source files', () => {
+  const dir = path.join(SITE, 'gadgets');
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.js')).sort();
+  assert.deepEqual(files, [
+    'hackrva-bench-dog-grid.js',
+    'hackrva-dogbone-box.js',
+    'hackrva-router-bit-tray.js',
+  ]);
 });

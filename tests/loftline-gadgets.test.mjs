@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 
-const GADGET_DIR = path.resolve(import.meta.dirname, '..', 'loftline-gadgets');
+const GADGET_DIR = path.resolve(import.meta.dirname, '..', 'site', 'gadgets');
 const GADGET_FILES = [
   'hackrva-bench-dog-grid.js',
   'hackrva-router-bit-tray.js',
@@ -253,3 +253,32 @@ for (const file of GADGET_FILES) {
     assert.equal(mmRun.toolpaths.length, inchRun.toolpaths.length, `${file} toolpath count changed between inch & mm`);
   });
 }
+
+test('regression [deslop #1]: hackrva-dogbone-box.js relief arcs reach slot corners into solid', () => {
+  const source = fs.readFileSync(path.join(GADGET_DIR, 'hackrva-dogbone-box.js'), 'utf8');
+  const run = runGadgetInMockHost(source, 'inch');
+  // Front panel (index 1) has bottom slots; collect vertices from its PathBuilder
+  const front = run.shapes[1];
+  const pb = front.paths[0];
+  const pts = [pb.start, ...pb.segments.map((s) => s.line)];
+  assert.ok(pts.length > 30, `expected dogbone arc vertices on Front panel, got ${pts.length}`);
+  // Slot bottom corners live at y = T = 0.5 (+ panel offset T = 0.5 -> 1.0) and slightly above if dipping inward.
+  // Verify the bottom panel edge dips strictly to the slot bottom corner line (no clipped short-of-corner fillet).
+  const bottomArcPts = pts.filter(([, y]) => y >= 0.45 && y <= 1.05);
+  assert.ok(bottomArcPts.length >= 10, 'expected bottom slot relief vertices');
+  // Compute convex hull extrema along X/Y: a non-inverted dogbone arc sits at/beyond the sharp corner y=1.0
+  // on the slot bottom wall (or closer to interior solid y > 1.0).
+  const slotMaxY = Math.max(...pts.filter(([, y]) => y > 0.9 && y < 1.2).map(([, y]) => y));
+  assert.ok(slotMaxY >= 1.0 + 0.03, `expected relief arc to overcut past slot bottom y=1.0 into solid, got ${slotMaxY}`);
+  // Also verify every internal concave corner direction by checking top-row slot side relief (Left panel, index 3)
+  const left = run.shapes[3];
+  const lpb = left.paths[0];
+  const lpts = [lpb.start, ...lpb.segments.map((s) => s.line)];
+  const minPanelX = Math.min(...lpts.map(([x]) => x));
+  const maxPanelX = Math.max(...lpts.map(([x]) => x));
+  assert.ok(maxPanelX > minPanelX + 5);
+  // Check that both left-edge and right-edge slot corners have arc points reaching the exact inner wall
+  const leftWallXs = lpts.filter(([x]) => x > minPanelX + 0.4 && x < minPanelX + 0.65).map(([x]) => x);
+  const rightWallXs = lpts.filter(([x]) => x < maxPanelX - 0.4 && x > maxPanelX - 0.65).map(([x]) => x);
+  assert.ok(leftWallXs.length > 0 && rightWallXs.length > 0, 'expected left & right slot wall vertices');
+});

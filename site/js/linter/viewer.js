@@ -18,7 +18,6 @@ function getPalette() {
       error: '#dc2626',
       warning: '#b45309',
       highlight: '#f43f5e',
-      text: '#0f172a',
       muted: '#475569',
       spoilboard: 'rgba(220, 38, 38, 0.14)',
       stockBand: 'rgba(15, 118, 110, 0.12)',
@@ -37,7 +36,6 @@ function getPalette() {
     error: '#ef4444',
     warning: '#fbbf24',
     highlight: '#fb7185',
-    text: '#e2e8f0',
     muted: '#94a3b8',
     spoilboard: 'rgba(239, 68, 68, 0.18)',
     stockBand: 'rgba(45, 212, 191, 0.10)',
@@ -65,8 +63,8 @@ export class ToolpathViewer {
   }
 
   _bindEvents() {
-    this._onResize = () => this.resize();
-    this._onWheel = (e) => {
+    const onResize = () => this.resize();
+    const onWheel = (e) => {
       e.preventDefault();
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
       const nextZoom = Math.max(0.15, Math.min(25, this.zoom * factor));
@@ -78,13 +76,13 @@ export class ToolpathViewer {
       this.zoom = nextZoom;
       this.render();
     };
-    this._onPointerDown = (e) => {
+    const onPointerDown = (e) => {
       this._dragging = true;
       this._lastX = e.clientX;
       this._lastY = e.clientY;
       this.canvas.setPointerCapture?.(e.pointerId);
     };
-    this._onPointerMove = (e) => {
+    const onPointerMove = (e) => {
       if (!this._dragging) return;
       this.panX += e.clientX - this._lastX;
       this.panY += e.clientY - this._lastY;
@@ -92,28 +90,18 @@ export class ToolpathViewer {
       this._lastY = e.clientY;
       this.render();
     };
-    this._onPointerUp = () => {
+    const onPointerUp = () => {
       this._dragging = false;
     };
-    this._onDblClick = () => this.fitView();
+    const onDblClick = () => this.fitView();
 
-    window.addEventListener('resize', this._onResize);
-    this.canvas.addEventListener('wheel', this._onWheel, { passive: false });
-    this.canvas.addEventListener('pointerdown', this._onPointerDown);
-    this.canvas.addEventListener('pointermove', this._onPointerMove);
-    this.canvas.addEventListener('pointerup', this._onPointerUp);
-    this.canvas.addEventListener('pointercancel', this._onPointerUp);
-    this.canvas.addEventListener('dblclick', this._onDblClick);
-  }
-
-  destroy() {
-    window.removeEventListener('resize', this._onResize);
-    this.canvas.removeEventListener('wheel', this._onWheel);
-    this.canvas.removeEventListener('pointerdown', this._onPointerDown);
-    this.canvas.removeEventListener('pointermove', this._onPointerMove);
-    this.canvas.removeEventListener('pointerup', this._onPointerUp);
-    this.canvas.removeEventListener('pointercancel', this._onPointerUp);
-    this.canvas.removeEventListener('dblclick', this._onDblClick);
+    window.addEventListener('resize', onResize);
+    this.canvas.addEventListener('wheel', onWheel, { passive: false });
+    this.canvas.addEventListener('pointerdown', onPointerDown);
+    this.canvas.addEventListener('pointermove', onPointerMove);
+    this.canvas.addEventListener('pointerup', onPointerUp);
+    this.canvas.addEventListener('pointercancel', onPointerUp);
+    this.canvas.addEventListener('dblclick', onDblClick);
   }
 
   resize() {
@@ -127,21 +115,14 @@ export class ToolpathViewer {
     this.render();
   }
 
-  setResult(result, { fit = true } = {}) {
+  setResult(result) {
     this.result = result;
     this.highlightMoveIndex = null;
     this.highlightLine = null;
-    if (fit) this.fitView();
-    else this.render();
+    this.fitView();
   }
 
   highlightIssue(issue) {
-    if (!issue) {
-      this.highlightMoveIndex = null;
-      this.highlightLine = null;
-      this.render();
-      return;
-    }
     this.highlightMoveIndex = typeof issue.moveIndex === 'number' ? issue.moveIndex : null;
     this.highlightLine = issue.line ?? null;
     this.render();
@@ -199,7 +180,7 @@ export class ToolpathViewer {
       return;
     }
 
-    const { machine, parsed, issues, units } = this.result;
+    const { machine, parsed, issues } = this.result;
 
     const moveSeverity = new Map();
     for (const issue of issues) {
@@ -288,7 +269,6 @@ export class ToolpathViewer {
     }
     ctx.setLineDash([]);
 
-    // Origin marker
     ctx.fillStyle = p.cut;
     ctx.beginPath();
     ctx.arc(ox, oy, 3.5, 0, Math.PI * 2);
@@ -300,8 +280,7 @@ export class ToolpathViewer {
 
     ctx.restore();
 
-    // Z-Profile Strip
-    this._renderZStrip(ctx, w, xyH, Z_STRIP_HEIGHT, p, moveSeverity, units);
+    this._renderZStrip(ctx, w, xyH, Z_STRIP_HEIGHT, p, moveSeverity);
   }
 
   _renderZStrip(ctx, w, yTop, h, p, moveSeverity) {
@@ -331,18 +310,15 @@ export class ToolpathViewer {
 
     const mapZ = (zMm) => yTop + padT + ((zMax - zMm) / zSpan) * plotH;
 
-    // Stock band
     const topY = mapZ(stockTopMm);
     const botY = mapZ(stockBottomMm);
     ctx.fillStyle = p.stockBand;
     ctx.fillRect(padL, topY, plotW, Math.max(1, botY - topY));
 
-    // Spoilboard gouge zone
     const limitY = mapZ(maxCutDepthLimitMm);
     ctx.fillStyle = p.spoilboard;
     ctx.fillRect(padL, limitY, plotW, Math.max(0, yTop + padT + plotH - limitY));
 
-    // Stock top dashed line
     ctx.strokeStyle = p.stockStroke;
     ctx.setLineDash([4, 3]);
     ctx.beginPath();
@@ -351,7 +327,6 @@ export class ToolpathViewer {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Labels
     ctx.fillStyle = p.muted;
     ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx.textAlign = 'right';
@@ -360,7 +335,6 @@ export class ToolpathViewer {
     ctx.fillStyle = p.error;
     ctx.fillText(formatLength(maxCutDepthLimitMm, units, 2), padL - 8, limitY + 3);
 
-    // Draw Z path across move sequence
     const total = parsed.moves.length;
     if (total === 0) return;
     for (let i = 0; i < total; i++) {

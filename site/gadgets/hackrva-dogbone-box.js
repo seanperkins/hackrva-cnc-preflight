@@ -44,18 +44,36 @@
       var lenOut = Math.sqrt((next[0] - curr[0]) * (next[0] - curr[0]) + (next[1] - curr[1]) * (next[1] - curr[1]));
       if (cross < -1e-4 && lenIn > 1e-5 && lenOut > 1e-5) {
         var u = norm(dIn[0] - dOut[0], dIn[1] - dOut[1]);
-        var setback = Math.min(r * Math.SQRT2, Math.min(lenIn, lenOut) * 0.48);
+        var ideal = r * Math.SQRT2;
+        var setback = Math.min(ideal, Math.min(lenIn, lenOut) * 0.48);
         var entry = [curr[0] - dIn[0] * setback, curr[1] - dIn[1] * setback];
         var exit = [curr[0] + dOut[0] * setback, curr[1] + dOut[1] * setback];
-        var depth = r * 0.293;
-        var steps = 8;
-        for (var s = 0; s <= steps; s++) {
-          var t = s / steps;
-          var push = Math.sin(Math.PI * t) * depth;
-          out.push([
-            entry[0] * (1 - t) + exit[0] * t + u[0] * push,
-            entry[1] * (1 - t) + exit[1] * t + u[1] * push,
-          ]);
+        var steps = 10;
+        if (Math.abs(setback - ideal) < 1e-6) {
+          var center = [curr[0] - r * u[0], curr[1] - r * u[1]];
+          var aStart = Math.atan2(entry[1] - center[1], entry[0] - center[0]);
+          var aEnd = Math.atan2(exit[1] - center[1], exit[0] - center[0]);
+          var sweep = aEnd - aStart;
+          var midAngle = aStart + sweep / 2;
+          if (Math.cos(midAngle) * u[0] + Math.sin(midAngle) * u[1] < 0) {
+            sweep += sweep >= 0 ? -Math.PI * 2 : Math.PI * 2;
+          }
+          for (var s = 0; s <= steps; s++) {
+            var a = aStart + (sweep * s) / steps;
+            out.push([center[0] + r * Math.cos(a), center[1] + r * Math.sin(a)]);
+          }
+        } else {
+          var midX = (entry[0] + exit[0]) / 2;
+          var midY = (entry[1] + exit[1]) / 2;
+          var distToCorner = (curr[0] - midX) * u[0] + (curr[1] - midY) * u[1];
+          for (var j = 0; j <= steps; j++) {
+            var t = j / steps;
+            var push = Math.sin(Math.PI * t) * Math.max(0, distToCorner);
+            out.push([
+              entry[0] * (1 - t) + exit[0] * t + u[0] * push,
+              entry[1] * (1 - t) + exit[1] * t + u[1] * push,
+            ]);
+          }
         }
         count++;
       } else {

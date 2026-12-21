@@ -7,10 +7,6 @@ export function el(tag, attrs = null, ...children) {
         node.className = value;
       } else if (key === 'textContent') {
         node.textContent = String(value);
-      } else if (key === 'dataset' && typeof value === 'object') {
-        for (const [dk, dv] of Object.entries(value)) {
-          node.dataset[dk] = String(dv);
-        }
       } else if (key.startsWith('on') && typeof value === 'function') {
         node.addEventListener(key.slice(2).toLowerCase(), value);
       } else if (value === true) {

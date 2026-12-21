@@ -9,9 +9,31 @@ function issueIds(result) {
   return new Set(result.issues.map((i) => i.id));
 }
 
-test('stripComments removes parenthetical and semicolon comments', () => {
+test('stripComments removes parenthetical and semicolon comments outside parens', () => {
   assert.equal(stripComments('N10 G1 (move right) X1.5 ; end'), 'N10 G1  X1.5');
   assert.equal(stripComments('(full line comment)'), '');
+  assert.equal(stripComments('(note; check) G0 Z-30'), 'G0 Z-30');
+});
+
+test('regression [chaos #1]: semicolon inside parentheses does not truncate G-code', () => {
+  const res = validateGcode('G21 G90\nG0 Z5\n(note; check) G0 Z-30\nM5\nM30', { machineId: 'avid-pro6096' });
+  assert.equal(res.parsed.moves.length, 2);
+  assert.ok(issueIds(res).has('rapid-plunge'));
+});
+
+test('regression [chaos #4]: exact cardinal extrema catch full-circle arc travel violations', () => {
+  const res = validateGcode('G21 G90\nG0 Z5\nG2 I762 J30 F200\nM5\nM30', { machineId: 'avid-pro6096' });
+  const spanX = res.parsed.bounds.maxX - res.parsed.bounds.minX;
+  assert.ok(spanX > 1525, `expected exact X span > 1525, got ${spanX}`);
+  assert.ok(issueIds(res).has('travel-exceeded'));
+
+  const xzRes = validateGcode('G21 G90\nM3 S12000\nG0 Z5\nG18 G2 X0 Z5 I0 K-30 F200\nM5\nM30', {
+    machineId: 'avid-pro6096',
+    zZero: 'top',
+    thicknessMm: 18,
+  });
+  assert.ok(xzRes.parsed.bounds.minZ <= -54.99, `expected exact minZ <= -55, got ${xzRes.parsed.bounds.minZ}`);
+  assert.ok(issueIds(xzRes).has('spoilboard-gouge'));
 });
 
 test('parser handles modal G-code, units, incremental mode, arcs, and metrics', () => {

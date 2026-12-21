@@ -43,12 +43,6 @@ function translatePoly(pts, dx, dy) {
   return pts.map(([x, y]) => [x + dx, y + dy]);
 }
 
-/**
- * Generates an edge with alternating fingers/notches (always CCW-friendly along axis `dir`).
- * `start`..`end` progresses in `dir` = [1,0], [0,1], [-1,0], or [0,-1].
- * `outward` points away from the panel interior.
- * `mode`: 'tabs' starts/ends with flush shoulder and pops OUT; 'slots' cuts IN; 'flat' straight line.
- */
 function fingerEdge(p0, p1, outward, thickness, fingerWidth, clearance, mode) {
   const dx = p1[0] - p0[0];
   const dy = p1[1] - p0[1];
@@ -140,6 +134,16 @@ export const TEMPLATES = Object.freeze([
       const holeD = num(values.holeDiameter, units === 'inch' ? 0.75 : 20, 0.1);
       const pitch = num(values.pitch, units === 'inch' ? 4 : 96, holeD * 1.5);
       const margin = num(values.margin, units === 'inch' ? 2 : 50, 0);
+
+      if (margin + 1e-9 < holeD / 2) {
+        throw new Error(`Edge margin (${fmt(margin, units)}) must be at least half the dog hole diameter (${fmt(holeD / 2, units)}) so holes stay inside the board.`);
+      }
+      if (boardW + 1e-9 < holeD || boardH + 1e-9 < holeD) {
+        throw new Error(`Board dimensions must be at least the dog hole diameter (${fmt(holeD, units)}).`);
+      }
+      if (boardW + 1e-9 < margin * 2 || boardH + 1e-9 < margin * 2) {
+        throw new Error(`Board dimensions must be at least twice the edge margin (${fmt(margin * 2, units)}).`);
+      }
 
       const entities = [rectEntity(0, 0, boardW, boardH, 'CUT_OUTSIDE', 0)];
       const usableW = Math.max(0, boardW - margin * 2);
@@ -360,7 +364,6 @@ export const TEMPLATES = Object.freeze([
       const cutList = [];
       let totalReliefs = 0;
 
-      // Arrange panels cleanly in 2 rows of up to 3
       let colX = 0;
       let rowY = 0;
       let rowMaxH = 0;

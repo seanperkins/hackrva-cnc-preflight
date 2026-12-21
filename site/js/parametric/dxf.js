@@ -13,17 +13,14 @@ function fmtNum(value, units = 'mm') {
 }
 
 export const LAYER_COLORS = Object.freeze({
-  CUT_OUTSIDE: { aci: 4, hex: '#0ea5e9', label: 'Outside Cut' },
-  CUT_INSIDE: { aci: 30, hex: '#f97316', label: 'Inside Cut' },
-  POCKET: { aci: 6, hex: '#a855f7', label: 'Pocket' },
-  DRILL: { aci: 3, hex: '#10b981', label: 'Drill / Holes' },
-  ANNOTATE: { aci: 7, hex: '#64748b', label: 'Reference' },
+  CUT_OUTSIDE: { aci: 4, hex: '#0ea5e9' },
+  CUT_INSIDE: { aci: 30, hex: '#f97316' },
+  POCKET: { aci: 6, hex: '#a855f7' },
+  DRILL: { aci: 3, hex: '#10b981' },
 });
 
-function layerMeta(name, customLayers = []) {
-  const found = customLayers.find((l) => l.name === name);
-  if (found) return found;
-  const preset = LAYER_COLORS[name] ?? { aci: 7, hex: '#38bdf8', label: name };
+function layerMeta(name) {
+  const preset = LAYER_COLORS[name] ?? { aci: 7, hex: '#38bdf8' };
   return { name, ...preset };
 }
 
@@ -43,10 +40,7 @@ function computeDrawingBounds(drawing) {
   };
 
   for (const ent of drawing.entities) {
-    if (ent.type === 'line') {
-      expand(ent.x1, ent.y1);
-      expand(ent.x2, ent.y2);
-    } else if (ent.type === 'circle') {
+    if (ent.type === 'circle') {
       const r = assertFinite(ent.r, 'circle radius');
       expand(ent.cx - r, ent.cy - r);
       expand(ent.cx + r, ent.cy + r);
@@ -68,14 +62,13 @@ export function toDxfR12(drawing) {
   const insUnits = units === 'inch' ? 1 : 4;
   const bounds = computeDrawingBounds(drawing);
   const usedLayerNames = Array.from(new Set(drawing.entities.map((e) => e.layer || 'CUT_OUTSIDE')));
-  const layers = usedLayerNames.map((name) => layerMeta(name, drawing.layers));
+  const layers = usedLayerNames.map(layerMeta);
 
   const lines = [];
   const push = (code, value) => {
     lines.push(String(code), String(value));
   };
 
-  // HEADER
   push(0, 'SECTION');
   push(2, 'HEADER');
   push(9, '$ACADVER');
@@ -92,7 +85,6 @@ export function toDxfR12(drawing) {
   push(30, fmtNum(0, units));
   push(0, 'ENDSEC');
 
-  // TABLES
   push(0, 'SECTION');
   push(2, 'TABLES');
 
@@ -126,22 +118,12 @@ export function toDxfR12(drawing) {
   push(0, 'ENDTAB');
   push(0, 'ENDSEC');
 
-  // ENTITIES
   push(0, 'SECTION');
   push(2, 'ENTITIES');
 
   for (const ent of drawing.entities) {
     const layer = ent.layer || 'CUT_OUTSIDE';
-    if (ent.type === 'line') {
-      push(0, 'LINE');
-      push(8, layer);
-      push(10, fmtNum(ent.x1, units));
-      push(20, fmtNum(ent.y1, units));
-      push(30, fmtNum(0, units));
-      push(11, fmtNum(ent.x2, units));
-      push(21, fmtNum(ent.y2, units));
-      push(31, fmtNum(0, units));
-    } else if (ent.type === 'circle') {
+    if (ent.type === 'circle') {
       const r = assertFinite(ent.r, 'circle radius');
       if (r <= 0) throw new Error(`Circle radius must be positive, got ${r}`);
       push(0, 'CIRCLE');
@@ -176,11 +158,11 @@ export function toDxfR12(drawing) {
   return `${lines.join('\r\n')}\r\n`;
 }
 
-export function toSvg(drawing, options = {}) {
+export function toSvg(drawing) {
   const units = drawing.units === 'inch' ? 'inch' : 'mm';
   const unitSuffix = units === 'inch' ? 'in' : 'mm';
   const bounds = computeDrawingBounds(drawing);
-  const pad = options.padding ?? (units === 'inch' ? 0.4 : 10);
+  const pad = units === 'inch' ? 0.4 : 10;
   const vbX = bounds.minX - pad;
   const vbY = bounds.minY - pad;
   const vbW = Math.max(1e-3, bounds.maxX - bounds.minX + pad * 2);
@@ -196,13 +178,9 @@ export function toSvg(drawing, options = {}) {
   out.push(`<g transform="translate(0, ${fmtNum(flipCenter, units)}) scale(1, -1)" fill="none" stroke-linecap="round" stroke-linejoin="round">`);
 
   for (const ent of drawing.entities) {
-    const meta = layerMeta(ent.layer || 'CUT_OUTSIDE', drawing.layers);
+    const meta = layerMeta(ent.layer || 'CUT_OUTSIDE');
     const sw = fmtNum(strokeWidth, units);
-    if (ent.type === 'line') {
-      out.push(
-        `  <line x1="${fmtNum(ent.x1, units)}" y1="${fmtNum(ent.y1, units)}" x2="${fmtNum(ent.x2, units)}" y2="${fmtNum(ent.y2, units)}" stroke="${meta.hex}" stroke-width="${sw}" data-layer="${escapeXml(meta.name)}" />`,
-      );
-    } else if (ent.type === 'circle') {
+    if (ent.type === 'circle') {
       out.push(
         `  <circle cx="${fmtNum(ent.cx, units)}" cy="${fmtNum(ent.cy, units)}" r="${fmtNum(ent.r, units)}" stroke="${meta.hex}" stroke-width="${sw}" data-layer="${escapeXml(meta.name)}" />`,
       );

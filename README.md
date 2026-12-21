@@ -11,9 +11,10 @@ Zero-install, 100% client-side web tool for **HackRVA** (Richmond, VA) members â
    - 2 built-in samples: a clean Avid sign job and an intentionally flawed "Shop Horror Show".
 2. **Parametric DXF R12 + SVG Shop Jig & Furniture Generator** (`site/js/parametric/`)
    - Valid DXF R12 (`AC1009`) + 1:1 SVG exports with explicit layers (`CUT_OUTSIDE`, `CUT_INSIDE`, `POCKET`, `DRILL`), unit headers (`$INSUNITS`), and cut lists.
-   - Exact geometric dogbone corner relief generator for internal 90Â° CNC corners.
+   - Geometric dogbone corner relief generator for internal CNC corners.
    - 5 templates: MFT/Spoilboard Bench Dog Grid, Router Bit & ER20 Collet Tray, Avid T-Track Hold-Down & Cam Clamps, Dogbone Finger-Joint Shop Box (5 or 6 panels), and Slotted Cross-Lap Divider / Table Base.
-3. **LoftLine Gadgets** (`loftline-gadgets/`, mirrored to `site/gadgets/` for static download)
+3. **LoftLine Gadgets** (`site/gadgets/`)
+   - Single source of truth used both for direct download in the web UI and for copying into LoftLine (`Gadgets > Open Gadgets Folder`).
    - `hackrva-bench-dog-grid.js`
    - `hackrva-router-bit-tray.js`
    - `hackrva-dogbone-box.js`

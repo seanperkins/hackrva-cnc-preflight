@@ -271,7 +271,6 @@ textarea:focus-visible,
 }
 
 input[type="number"],
-input[type="text"],
 select,
 textarea {
   background: var(--surface-2);
@@ -545,7 +544,6 @@ textarea {
 
 .issue-btn.sev-error { border-left-color: var(--danger); }
 .issue-btn.sev-warning { border-left-color: var(--warn); }
-.issue-btn.sev-info { border-left-color: var(--accent); }
 .issue-btn.is-selected {
   border-color: var(--accent);
   background: var(--surface);
@@ -570,7 +568,6 @@ textarea {
 
 .badge-error { background: var(--danger-bg); color: var(--danger); }
 .badge-warning { background: var(--warn-bg); color: var(--warn); }
-.badge-info { background: var(--ok-bg); color: var(--ok); }
 
 .issue-msg {
   font-size: 0.86rem;

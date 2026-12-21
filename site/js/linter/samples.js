@@ -1,13 +1,11 @@
 export const SAMPLES = Object.freeze({
   cleanAvid: {
-    id: 'clean-avid',
     label: 'Clean Avid PRO6096 Sign (Passes)',
     machineId: 'avid-pro6096',
     zZero: 'top',
     thickness: 0.75,
     thicknessUnits: 'inch',
     safeZ: 0.25,
-    description: 'Valid Mach4 inch program with rounded-corner sign cutout, safe plunge, arcs, M5 and M30.',
     gcode: [
       '(HackRVA Shop Sign - Avid CNC PRO6096 - Mach4)',
       '(Material: 0.75 in Baltic Birch, Z-Zero: Material Top)',
@@ -56,14 +54,12 @@ export const SAMPLES = Object.freeze({
     ].join('\n'),
   },
   horrorShow: {
-    id: 'horror-show',
     label: 'Shop Horror Show (Intentional Errors)',
     machineId: 'avid-pro6096',
     zZero: 'top',
     thickness: 0.75,
     thicknessUnits: 'inch',
     safeZ: 0.25,
-    description: 'Triggers rapid plunge, rapid-in-stock, spoilboard gouge, spindle-off cut, RPM, M6, bad arc, GRBL errors, and missing footer.',
     gcode: [
       '(WARNING: Intentionally broken demo job for testing!)',
       'G20 G90 G17 G54',

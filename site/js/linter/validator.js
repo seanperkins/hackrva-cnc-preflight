@@ -9,12 +9,10 @@ function addIssue(issues, { id, severity, line, moveIndex = null, message, fix }
 
 export function validateGcode(source, options = {}) {
   const machine = resolveMachine(options.machineId, options.machineOverrides);
-  const parsed = typeof source === 'string'
-    ? parseGcode(source, {
-      defaultUnits: options.defaultUnits ?? machine.defaultUnits,
-      rapidRateMmMin: machine.maxRapidMmMin,
-    })
-    : source;
+  const parsed = parseGcode(source, {
+    defaultUnits: options.defaultUnits ?? machine.defaultUnits,
+    rapidRateMmMin: machine.maxRapidMmMin,
+  });
 
   const units = parsed.detectedUnits ?? machine.defaultUnits;
   const zZero = options.zZero === 'spoilboard' ? 'spoilboard' : 'top';
@@ -123,7 +121,7 @@ export function validateGcode(source, options = {}) {
     const dy = move.to.y - move.from.y;
     const dz = move.to.z - move.from.z;
     const xyLen = Math.hypot(dx, dy);
-    const minZ = Math.min(move.from.z, move.to.z);
+    const minZ = move.minZ ?? Math.min(move.from.z, move.to.z);
 
     if (move.type === 'G0') {
       if (xyLen > TOL_MM && minZ < stockTopMm - TOL_MM) {
@@ -247,23 +245,19 @@ export function validateGcode(source, options = {}) {
 
   const errors = issues.filter((i) => i.severity === 'error').length;
   const warnings = issues.filter((i) => i.severity === 'warning').length;
-  const infos = issues.filter((i) => i.severity === 'info').length;
   const noMotion = parsed.moves.length === 0;
 
   return {
     machine,
     units,
-    zZero,
     stockTopMm,
     stockBottomMm,
-    safeClearZMm,
     maxCutDepthLimitMm,
     parsed,
     issues,
     summary: {
       errors,
       warnings,
-      infos,
       noMotion,
       passed: errors === 0 && !noMotion,
     },

@@ -9,9 +9,6 @@ import { getTemplate, TEMPLATES } from './parametric/templates.js';
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  activeTab: 'linter',
-  lastResult: null,
-  selectedIssueIndex: null,
   inputSeq: 0,
   activeReader: null,
   templateId: TEMPLATES[0].id,
@@ -53,7 +50,6 @@ function initTabs() {
       t.tabIndex = active ? 0 : -1;
       panels[i].hidden = !active;
     });
-    state.activeTab = idx === 0 ? 'linter' : 'templates';
     if (idx === 0) viewer?.resize();
   }
 
@@ -115,9 +111,9 @@ function readLintOptions() {
     machineId,
     defaultUnits: units,
     zZero: $('z-zero').value === 'spoilboard' ? 'spoilboard' : 'top',
-    thicknessMm: Number.isFinite(thickness) && thickness > 0 ? toMm(thickness, units) : 19.05,
-    safeZMm: Number.isFinite(safeZ) && safeZ >= 0 ? toMm(safeZ, units) : 6.35,
-    spoilboardAllowanceMm: Number.isFinite(spoilboardAllow) && spoilboardAllow >= 0 ? toMm(spoilboardAllow, units) : 0.508,
+    thicknessMm: Number.isFinite(thickness) && thickness > 0 ? toMm(thickness, units) : undefined,
+    safeZMm: Number.isFinite(safeZ) && safeZ >= 0 ? toMm(safeZ, units) : undefined,
+    spoilboardAllowanceMm: Number.isFinite(spoilboardAllow) && spoilboardAllow >= 0 ? toMm(spoilboardAllow, units) : undefined,
     machineOverrides: {
       variant,
       maxPlungeMmMin: Number.isFinite(maxPlunge) && maxPlunge > 0 ? toMm(maxPlunge, units) : undefined,
@@ -138,8 +134,6 @@ function resetStatsAndIssues() {
 }
 
 function invalidateLintResult(title, sub, verdictClass = 'verdict verdict-idle') {
-  state.lastResult = null;
-  state.selectedIssueIndex = null;
   viewer?.setResult(null);
   $('verdict-banner').className = verdictClass;
   $('verdict-title').textContent = title;
@@ -158,9 +152,7 @@ function runLint() {
   }
 
   const result = validateGcode(source, readLintOptions());
-  state.lastResult = result;
-  state.selectedIssueIndex = null;
-  viewer?.setResult(result, { fit: true });
+  viewer?.setResult(result);
   renderLintResult(result);
 }
 
@@ -212,7 +204,6 @@ function renderLintResult(result) {
         type: 'button',
         className: `issue-btn sev-${issue.severity}`,
         onClick: () => {
-          state.selectedIssueIndex = idx;
           Array.from(list.querySelectorAll('.issue-btn')).forEach((b, bi) => {
             b.classList.toggle('is-selected', bi === idx);
           });

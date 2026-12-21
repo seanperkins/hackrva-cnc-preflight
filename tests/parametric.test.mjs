@@ -32,20 +32,59 @@ function assertValidSvg(svgText) {
   assert.ok(!svgText.includes('Infinity'), 'SVG contains Infinity');
 }
 
-test('computeDogboneCorner places arc center exactly r from a 90° internal corner', () => {
-  const prev = [0, 0];
-  const curr = [2, 0];
-  const next = [2, -2];
+test('regression [deslop #1]: dogbone arc sweeps into solid and reaches corner across all 4 rotations', () => {
   const bitD = 0.25;
   const r = bitD / 2;
+  const rot = ([x, y], k) => {
+    let rx = x;
+    let ry = y;
+    for (let i = 0; i < k; i++) [rx, ry] = [-ry, rx];
+    return [rx, ry];
+  };
 
-  const relief = computeDogboneCorner(prev, curr, next, bitD, { orientation: 1, overcutFactor: 0 });
-  assert.ok(relief, 'expected concave corner relief');
-  const distToCorner = Math.hypot(relief.center[0] - curr[0], relief.center[1] - curr[1]);
-  assert.ok(Math.abs(distToCorner - r) < 1e-9, `expected center distance ${r}, got ${distToCorner}`);
-  assert.ok(Math.abs(Math.hypot(relief.entry[0] - relief.center[0], relief.entry[1] - relief.center[1]) - r) < 1e-9);
-  assert.ok(Math.abs(Math.hypot(relief.exit[0] - relief.center[0], relief.exit[1] - relief.center[1]) - r) < 1e-9);
-  assert.ok(relief.arcPoints.length >= 6);
+  for (let k = 0; k < 4; k++) {
+    // Unclamped 90° internal corner
+    const prev = rot([0, 0], k);
+    const curr = rot([2, 0], k);
+    const next = rot([2, -2], k);
+    const relief = computeDogboneCorner(prev, curr, next, bitD, 1);
+    assert.ok(relief, `expected relief at rotation ${k}`);
+    const distToCorner = Math.hypot(relief.center[0] - curr[0], relief.center[1] - curr[1]);
+    assert.ok(Math.abs(distToCorner - r) < 1e-9);
+    assert.ok(Math.abs(Math.hypot(relief.entry[0] - relief.center[0], relief.entry[1] - relief.center[1]) - r) < 1e-9);
+    assert.ok(Math.abs(Math.hypot(relief.exit[0] - relief.center[0], relief.exit[1] - relief.center[1]) - r) < 1e-9);
+    const projections = relief.arcPoints.map(
+      ([px, py]) => (px - curr[0]) * relief.uSolid[0] + (py - curr[1]) * relief.uSolid[1],
+    );
+    const maxProj = Math.max(...projections);
+    assert.ok(maxProj >= -1e-6, `unclamped rot ${k} did not reach corner along uSolid (max=${maxProj})`);
+    assert.ok(Math.min(...projections) >= -r - 1e-6, `unclamped rot ${k} swept through air side (min=${Math.min(...projections)})`);
+
+    // Clamped narrow-edge 90° internal corner
+    const cPrev = rot([1.8, 0], k);
+    const cNext = rot([2, -0.2], k);
+    const cRelief = computeDogboneCorner(cPrev, curr, cNext, bitD, 1);
+    assert.ok(cRelief, `expected clamped relief at rotation ${k}`);
+    const cMax = Math.max(
+      ...cRelief.arcPoints.map(([px, py]) => (px - curr[0]) * cRelief.uSolid[0] + (py - curr[1]) * cRelief.uSolid[1]),
+    );
+    assert.ok(cMax >= -1e-6, `clamped rot ${k} did not reach corner along uSolid (max=${cMax})`);
+  }
+});
+
+test('regression [chaos #7]: bench dog grid rejects margins smaller than hole radius', () => {
+  const grid = TEMPLATES.find((t) => t.id === 'bench-dog-grid');
+  assert.throws(
+    () => grid.generate({ boardWidth: 100, boardHeight: 100, margin: 2, pitch: 48, holeDiameter: 20 }, 'mm'),
+    /at least half the dog hole diameter/,
+  );
+  const valid = grid.generate({ boardWidth: 100, boardHeight: 100, margin: 12, pitch: 48, holeDiameter: 20 }, 'mm');
+  for (const ent of valid.entities) {
+    if (ent.type === 'circle') {
+      assert.ok(ent.cx - ent.r >= 0 && ent.cx + ent.r <= 100);
+      assert.ok(ent.cy - ent.r >= 0 && ent.cy + ent.r <= 100);
+    }
+  }
 });
 
 test('applyDogbones detects only concave corners on notched CCW polygon', () => {
@@ -109,7 +148,7 @@ test('regression [EXE-6]: parametric generators reject unbounded counts/dimensio
 
   const dogGrid = TEMPLATES.find((t) => t.id === 'bench-dog-grid');
   assert.throws(
-    () => dogGrid.generate({ boardWidth: 1e6, boardHeight: 1e6, holeDiameter: 0.75, pitch: 4, margin: 0 }, 'inch'),
+    () => dogGrid.generate({ boardWidth: 1e6, boardHeight: 1e6, holeDiameter: 0.75, pitch: 4, margin: 1 }, 'inch'),
     /exceeds the safe browser limit/,
   );
 

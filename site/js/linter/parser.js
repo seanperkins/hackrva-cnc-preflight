@@ -18,7 +18,7 @@ export function stripComments(rawLine) {
   let depth = 0;
   for (let i = 0; i < rawLine.length; i++) {
     const ch = rawLine[i];
-    if (ch === ';') break;
+    if (ch === ';' && depth === 0) break;
     if (ch === '(') {
       depth++;
       continue;
@@ -195,11 +195,40 @@ function buildArc({ from, to, plane, arcOffsetsMm, rMm, clockwise, arcDistanceMo
   }
   const arcLen = Math.abs(sweep) * radius;
   const dw = tw - fw;
+  const extrema = [[from.x, from.y, from.z], [to.x, to.y, to.z]];
+  const stepDir = sweep >= 0 ? 1 : -1;
+  for (const baseAngle of [0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2]) {
+    let delta = baseAngle - a0;
+    if (stepDir > 0) {
+      while (delta < 0) delta += Math.PI * 2;
+      while (delta >= Math.PI * 2) delta -= Math.PI * 2;
+      if (delta <= sweep) {
+        const t = sweep === 0 ? 0 : delta / sweep;
+        const pt = {
+          [spec.u]: cu + radius * Math.cos(baseAngle),
+          [spec.v]: cv + radius * Math.sin(baseAngle),
+          [spec.w]: fw + dw * t,
+        };
+        extrema.push([pt.x, pt.y, pt.z]);
+      }
+    } else {
+      while (delta > 0) delta -= Math.PI * 2;
+      while (delta <= -Math.PI * 2) delta += Math.PI * 2;
+      if (delta >= sweep) {
+        const t = sweep === 0 ? 0 : delta / sweep;
+        const pt = {
+          [spec.u]: cu + radius * Math.cos(baseAngle),
+          [spec.v]: cv + radius * Math.sin(baseAngle),
+          [spec.w]: fw + dw * t,
+        };
+        extrema.push([pt.x, pt.y, pt.z]);
+      }
+    }
+  }
   return {
     error: null,
-    center: { [spec.u]: cu, [spec.v]: cv },
-    radius,
     points,
+    extrema,
     lengthMm: Math.hypot(arcLen, dw),
   };
 }
@@ -241,11 +270,9 @@ export function parseGcode(source, options = {}) {
     plane: 'XY',
     workOffset: 'G54',
     motionMode: null,
-    feed: null,
     feedMmMin: null,
     rpm: null,
     spindleOn: false,
-    spindleDir: null,
     tool: null,
     pos: { x: 0, y: 0, z: 0 },
   };
@@ -324,11 +351,9 @@ export function parseGcode(source, options = {}) {
         codes.push({ line: lineNum, code, letter: 'M', value: w.value });
         if (code === 'M3' || code === 'M4') {
           state.spindleOn = true;
-          state.spindleDir = code === 'M3' ? 'cw' : 'ccw';
           spindleEvents.push({ line: lineNum, code, rpm: state.rpm, on: true });
         } else if (code === 'M5') {
           state.spindleOn = false;
-          state.spindleDir = null;
           spindleEvents.push({ line: lineNum, code, rpm: state.rpm, on: false });
         } else if (code === 'M6') {
           sawToolChange = true;
@@ -336,7 +361,6 @@ export function parseGcode(source, options = {}) {
           programEndLines.push({ line: lineNum, code });
         }
       } else if (w.letter === 'F') {
-        state.feed = w.value;
         state.feedMmMin = toMm(w.value, activeUnits);
       } else if (w.letter === 'S') {
         state.rpm = w.value;
@@ -382,9 +406,8 @@ export function parseGcode(source, options = {}) {
 
       const type = state.motionMode;
       let points = [[from.x, from.y, from.z], [to.x, to.y, to.z]];
+      let boundsPts = points;
       let lengthMm = dist3D(from, to);
-      let arcValid = true;
-      let arcError = null;
 
       if (type === 'G2' || type === 'G3') {
         const arcOffsetsMm = {
@@ -404,12 +427,18 @@ export function parseGcode(source, options = {}) {
           line: lineNum,
         });
         points = arc.points;
+        if (arc.extrema) boundsPts = points.concat(arc.extrema);
         lengthMm = arc.lengthMm;
         if (arc.error) {
-          arcValid = false;
-          arcError = arc.error;
           arcErrors.push({ ...arc.error, moveIndex: moves.length });
         }
+      }
+
+      let moveMinZ = Math.min(from.z, to.z);
+      for (const [px, py, pz] of boundsPts) {
+        expandBounds(bounds, px, py, pz);
+        if (type !== 'G0') expandBounds(cutBounds, px, py, pz);
+        if (pz < moveMinZ) moveMinZ = pz;
       }
 
       const move = {
@@ -417,28 +446,16 @@ export function parseGcode(source, options = {}) {
         type,
         from,
         to,
+        minZ: moveMinZ,
         points,
         lengthMm,
-        feed: state.feed,
         feedMmMin: state.feedMmMin,
-        rpm: state.rpm,
         spindleOn: state.spindleOn,
-        tool: state.tool,
         units: activeUnits,
-        plane: state.plane,
-        workOffset: state.workOffset,
-        distanceMode: state.distanceMode,
-        arcValid,
-        arcError,
       };
       moves.push(move);
       state.pos = to;
       hasMoved = true;
-
-      for (const [px, py, pz] of points) {
-        expandBounds(bounds, px, py, pz);
-        if (type !== 'G0') expandBounds(cutBounds, px, py, pz);
-      }
 
       if (type === 'G0') {
         rapidDistanceMm += lengthMm;

@@ -50,13 +50,11 @@ export const MACHINES = Object.freeze({
     travelMm: Object.freeze({ x: 1524, y: 2438.4, z: 203.2 }),
     rpmMin: 6000,
     rpmMax: 24000,
-    maxFeedMmMin: 15240,
     maxRapidMmMin: 25400,
     maxPlungeMmMin: 1524,
     defaultSpoilboardAllowanceMm: 0.508,
     defaultSafeZMm: 6.35,
     unsupportedCodes: Object.freeze([]),
-    notes: '60 × 96 × 8 in bed, 2.2–4 kW spindle, Mach4 controller.',
   }),
   'xcarve': Object.freeze({
     id: 'xcarve',
@@ -66,19 +64,17 @@ export const MACHINES = Object.freeze({
     defaultUnits: 'mm',
     travelMm: Object.freeze({ x: 750, y: 750, z: 65 }),
     variants: Object.freeze({
-      '750': Object.freeze({ label: '750 × 750 × 65 mm', x: 750, y: 750, z: 65 }),
-      '1000': Object.freeze({ label: '1000 × 1000 × 65 mm', x: 1000, y: 1000, z: 65 }),
+      '750': Object.freeze({ x: 750, y: 750, z: 65 }),
+      '1000': Object.freeze({ x: 1000, y: 1000, z: 65 }),
     }),
     defaultVariant: '750',
     rpmMin: 10000,
     rpmMax: 30000,
-    maxFeedMmMin: 5000,
     maxRapidMmMin: 8000,
     maxPlungeMmMin: 500,
     defaultSpoilboardAllowanceMm: 0.5,
     defaultSafeZMm: 5,
     unsupportedCodes: GRBL_UNSUPPORTED_CODES,
-    notes: 'GRBL 1.1 controller. No tool-changer M6, canned cycles, or cutter comp.',
   }),
 });
 
@@ -100,21 +96,10 @@ export function resolveMachine(machineId, overrides = {}) {
   return {
     ...base,
     variant: variantKey ?? null,
-    travelMm: {
-      x: finiteOr(overrides.travelXMm, baseTravel.x),
-      y: finiteOr(overrides.travelYMm, baseTravel.y),
-      z: finiteOr(overrides.travelZMm, baseTravel.z),
-    },
+    travelMm: baseTravel,
     rpmMin: finiteOr(overrides.rpmMin, base.rpmMin),
     rpmMax: finiteOr(overrides.rpmMax, base.rpmMax),
-    maxFeedMmMin: finiteOr(overrides.maxFeedMmMin, base.maxFeedMmMin),
-    maxRapidMmMin: finiteOr(overrides.maxRapidMmMin, base.maxRapidMmMin),
     maxPlungeMmMin: finiteOr(overrides.maxPlungeMmMin, base.maxPlungeMmMin),
-    defaultSpoilboardAllowanceMm: finiteOr(
-      overrides.spoilboardAllowanceMm,
-      base.defaultSpoilboardAllowanceMm,
-    ),
-    defaultSafeZMm: finiteOr(overrides.safeZMm, base.defaultSafeZMm),
   };
 }
 
