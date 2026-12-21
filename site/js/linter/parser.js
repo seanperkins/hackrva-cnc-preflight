@@ -47,39 +47,51 @@ function parseWords(text) {
   return words;
 }
 
-function dist2D(a, b) {
-  return Math.hypot(b.x - a.x, b.y - a.y);
-}
-
 function dist3D(a, b) {
   return Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
 }
 
-function buildArc({ from, to, iMm, jMm, rMm, clockwise, arcDistanceMode, units, line }) {
-  const hasIJ = iMm !== null || jMm !== null;
+const PLANE_AXES = Object.freeze({
+  XY: { u: 'x', v: 'y', w: 'z', offU: 'i', offV: 'j', label: 'I/J' },
+  XZ: { u: 'z', v: 'x', w: 'y', offU: 'k', offV: 'i', label: 'I/K' },
+  YZ: { u: 'y', v: 'z', w: 'x', offU: 'j', offV: 'k', label: 'J/K' },
+});
+
+function buildArc({ from, to, plane, arcOffsetsMm, rMm, clockwise, arcDistanceMode, units, line }) {
+  const spec = PLANE_AXES[plane] ?? PLANE_AXES.XY;
+  const offUMm = arcOffsetsMm[spec.offU] ?? null;
+  const offVMm = arcOffsetsMm[spec.offV] ?? null;
+  const hasOffsets = offUMm !== null || offVMm !== null;
   const hasR = rMm !== null;
 
-  if (!hasIJ && !hasR) {
+  if (!hasOffsets && !hasR) {
     return {
       error: {
         line,
         reason: 'missing-params',
-        message: 'Arc move (G2/G3) is missing I/J center offsets or an R radius.',
+        message: `Arc move (G2/G3 in ${plane} plane) is missing ${spec.label} center offsets or an R radius.`,
       },
       points: [[from.x, from.y, from.z], [to.x, to.y, to.z]],
       lengthMm: dist3D(from, to),
     };
   }
 
-  let cx;
-  let cy;
+  const fu = from[spec.u];
+  const fv = from[spec.v];
+  const fw = from[spec.w];
+  const tu = to[spec.u];
+  const tv = to[spec.v];
+  const tw = to[spec.w];
+
+  let cu;
+  let cv;
   let radius;
   const tol = Math.max(0.05, toMm(0.002, units));
 
   if (hasR) {
-    const dx = to.x - from.x;
-    const dy = to.y - from.y;
-    const chord = Math.hypot(dx, dy);
+    const du = tu - fu;
+    const dv = tv - fv;
+    const chord = Math.hypot(du, dv);
     const absR = Math.abs(rMm);
 
     if (chord < 1e-6) {
@@ -87,7 +99,7 @@ function buildArc({ from, to, iMm, jMm, rMm, clockwise, arcDistanceMode, units, 
         error: {
           line,
           reason: 'zero-chord-r',
-          message: 'Full-circle arcs cannot use R notation; specify I and J center offsets.',
+          message: `Full-circle arcs in ${plane} plane cannot use R notation; specify ${spec.label} center offsets.`,
         },
         points: [[from.x, from.y, from.z], [to.x, to.y, to.z]],
         lengthMm: 0,
@@ -108,35 +120,34 @@ function buildArc({ from, to, iMm, jMm, rMm, clockwise, arcDistanceMode, units, 
 
     const clampedR = Math.max(absR, chord / 2);
     const h = Math.sqrt(Math.max(0, clampedR * clampedR - (chord * chord) / 4));
-    const mx = (from.x + to.x) / 2;
-    const my = (from.y + to.y) / 2;
-    const ux = -dy / chord;
-    const uy = dx / chord;
+    const mu = (fu + tu) / 2;
+    const mv = (fv + tv) / 2;
+    const perpU = -dv / chord;
+    const perpV = du / chord;
 
-    // Positive R selects the <= 180 deg arc; negative R selects > 180 deg.
     const ccwSign = clockwise ? -1 : 1;
     const side = rMm >= 0 ? ccwSign : -ccwSign;
-    cx = mx + side * h * ux;
-    cy = my + side * h * uy;
+    cu = mu + side * h * perpU;
+    cv = mv + side * h * perpV;
     radius = clampedR;
   } else {
-    const i = iMm ?? 0;
-    const j = jMm ?? 0;
+    const iu = offUMm ?? 0;
+    const iv = offVMm ?? 0;
     if (arcDistanceMode === 'absolute') {
-      cx = i;
-      cy = j;
+      cu = iu;
+      cv = iv;
     } else {
-      cx = from.x + i;
-      cy = from.y + j;
+      cu = fu + iu;
+      cv = fv + iv;
     }
-    const rStart = Math.hypot(from.x - cx, from.y - cy);
-    const rEnd = Math.hypot(to.x - cx, to.y - cy);
+    const rStart = Math.hypot(fu - cu, fv - cv);
+    const rEnd = Math.hypot(tu - cu, tv - cv);
     if (rStart < 1e-6) {
       return {
         error: {
           line,
           reason: 'zero-radius',
-          message: 'Arc radius is zero; check I/J center offsets.',
+          message: `Arc radius is zero; check ${spec.label} center offsets.`,
         },
         points: [[from.x, from.y, from.z], [to.x, to.y, to.z]],
         lengthMm: dist3D(from, to),
@@ -156,10 +167,10 @@ function buildArc({ from, to, iMm, jMm, rMm, clockwise, arcDistanceMode, units, 
     radius = (rStart + rEnd) / 2;
   }
 
-  let a0 = Math.atan2(from.y - cy, from.x - cx);
-  let a1 = Math.atan2(to.y - cy, to.x - cx);
+  const a0 = Math.atan2(fv - cv, fu - cu);
+  const a1 = Math.atan2(tv - cv, tu - cu);
   let sweep;
-  const isFullCircle = dist2D(from, to) < 1e-5;
+  const isFullCircle = Math.hypot(tu - fu, tv - fv) < 1e-5;
   if (isFullCircle) {
     sweep = clockwise ? -Math.PI * 2 : Math.PI * 2;
   } else if (clockwise) {
@@ -175,20 +186,21 @@ function buildArc({ from, to, iMm, jMm, rMm, clockwise, arcDistanceMode, units, 
   for (let s = 0; s <= steps; s++) {
     const t = s / steps;
     const angle = a0 + sweep * t;
-    points.push([
-      cx + radius * Math.cos(angle),
-      cy + radius * Math.sin(angle),
-      from.z + (to.z - from.z) * t,
-    ]);
+    const pt = {
+      [spec.u]: cu + radius * Math.cos(angle),
+      [spec.v]: cv + radius * Math.sin(angle),
+      [spec.w]: fw + (tw - fw) * t,
+    };
+    points.push([pt.x, pt.y, pt.z]);
   }
   const arcLen = Math.abs(sweep) * radius;
-  const dz = to.z - from.z;
+  const dw = tw - fw;
   return {
     error: null,
-    center: { x: cx, y: cy },
+    center: { [spec.u]: cu, [spec.v]: cv },
     radius,
     points,
-    lengthMm: Math.hypot(arcLen, dz),
+    lengthMm: Math.hypot(arcLen, dw),
   };
 }
 
@@ -262,23 +274,32 @@ export function parseGcode(source, options = {}) {
     const words = parseWords(stripped);
     if (!words.length) continue;
 
-    let explicitMotion = null;
     let axisUpdates = {};
     let arcUpdates = {};
     let sawToolChange = false;
     let sawToolNumber = null;
 
+    // Resolve block units before converting dimensional words so F/X/Y/Z/I/J/K/R
+    // behave identically regardless of where G20/G21 appears on the line.
     for (const w of words) {
       if (w.letter === 'G') {
         const code = normalizeCode('G', w.value);
-        codes.push({ line: lineNum, code, letter: 'G', value: w.value });
         if (code === 'G20') {
           state.units = 'inch';
           hasUnits = true;
         } else if (code === 'G21') {
           state.units = 'mm';
           hasUnits = true;
-        } else if (code === 'G90') {
+        }
+      }
+    }
+    const activeUnits = state.units ?? defaultUnits;
+
+    for (const w of words) {
+      if (w.letter === 'G') {
+        const code = normalizeCode('G', w.value);
+        codes.push({ line: lineNum, code, letter: 'G', value: w.value });
+        if (code === 'G90') {
           state.distanceMode = 'absolute';
         } else if (code === 'G91') {
           state.distanceMode = 'incremental';
@@ -296,7 +317,6 @@ export function parseGcode(source, options = {}) {
           state.workOffset = code;
           workOffsets.add(code);
         } else if (code === 'G0' || code === 'G1' || code === 'G2' || code === 'G3') {
-          explicitMotion = code;
           state.motionMode = code;
         }
       } else if (w.letter === 'M') {
@@ -316,7 +336,6 @@ export function parseGcode(source, options = {}) {
           programEndLines.push({ line: lineNum, code });
         }
       } else if (w.letter === 'F') {
-        const activeUnits = state.units ?? defaultUnits;
         state.feed = w.value;
         state.feedMmMin = toMm(w.value, activeUnits);
       } else if (w.letter === 'S') {
@@ -334,8 +353,6 @@ export function parseGcode(source, options = {}) {
       }
     }
 
-    const activeUnits = state.units ?? defaultUnits;
-
     if (sawToolChange) {
       toolChanges.push({
         line: lineNum,
@@ -349,7 +366,8 @@ export function parseGcode(source, options = {}) {
 
     const hasAxis = 'x' in axisUpdates || 'y' in axisUpdates || 'z' in axisUpdates;
     const hasArcParam = 'i' in arcUpdates || 'j' in arcUpdates || 'k' in arcUpdates || 'r' in arcUpdates;
-    const shouldMove = hasAxis || ((explicitMotion === 'G2' || explicitMotion === 'G3') && hasArcParam);
+    const isModalArc = (state.motionMode === 'G2' || state.motionMode === 'G3') && hasArcParam;
+    const shouldMove = hasAxis || isModalArc;
 
     if (shouldMove && state.motionMode) {
       const from = { ...state.pos };
@@ -368,12 +386,17 @@ export function parseGcode(source, options = {}) {
       let arcValid = true;
       let arcError = null;
 
-      if ((type === 'G2' || type === 'G3') && state.plane === 'XY') {
+      if (type === 'G2' || type === 'G3') {
+        const arcOffsetsMm = {
+          i: 'i' in arcUpdates ? toMm(arcUpdates.i, activeUnits) : null,
+          j: 'j' in arcUpdates ? toMm(arcUpdates.j, activeUnits) : null,
+          k: 'k' in arcUpdates ? toMm(arcUpdates.k, activeUnits) : null,
+        };
         const arc = buildArc({
           from,
           to,
-          iMm: 'i' in arcUpdates ? toMm(arcUpdates.i, activeUnits) : null,
-          jMm: 'j' in arcUpdates ? toMm(arcUpdates.j, activeUnits) : null,
+          plane: state.plane,
+          arcOffsetsMm,
           rMm: 'r' in arcUpdates ? toMm(arcUpdates.r, activeUnits) : null,
           clockwise: type === 'G2',
           arcDistanceMode: state.arcDistanceMode,

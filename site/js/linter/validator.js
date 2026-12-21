@@ -220,7 +220,15 @@ export function validateGcode(source, options = {}) {
     }
   }
 
-  if (parsed.moves.length > 0) {
+  if (parsed.moves.length === 0) {
+    addIssue(issues, {
+      id: 'no-motion',
+      severity: 'warning',
+      line: 1,
+      message: 'No motion commands (G0/G1/G2/G3) found in this input.',
+      fix: 'Check that the program contains valid CNC toolpath moves and not just comments or % delimiters.',
+    });
+  } else {
     const endedSpindleOn = parsed.finalSpindleOn;
     const hasProgramEnd = parsed.programEndLines.length > 0;
     if (endedSpindleOn || !hasProgramEnd) {
@@ -240,6 +248,7 @@ export function validateGcode(source, options = {}) {
   const errors = issues.filter((i) => i.severity === 'error').length;
   const warnings = issues.filter((i) => i.severity === 'warning').length;
   const infos = issues.filter((i) => i.severity === 'info').length;
+  const noMotion = parsed.moves.length === 0;
 
   return {
     machine,
@@ -255,7 +264,8 @@ export function validateGcode(source, options = {}) {
       errors,
       warnings,
       infos,
-      passed: errors === 0,
+      noMotion,
+      passed: errors === 0 && !noMotion,
     },
   };
 }

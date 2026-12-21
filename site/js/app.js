@@ -12,6 +12,8 @@ const state = {
   activeTab: 'linter',
   lastResult: null,
   selectedIssueIndex: null,
+  inputSeq: 0,
+  activeReader: null,
   templateId: TEMPLATES[0].id,
   templateUnits: 'inch',
   templateValues: {},
@@ -125,21 +127,33 @@ function readLintOptions() {
   };
 }
 
+function resetStatsAndIssues() {
+  clear($('issues-list'));
+  $('stat-errors').textContent = '0';
+  $('stat-warnings').textContent = '0';
+  $('stat-moves').textContent = '0';
+  $('stat-time').textContent = '—';
+  $('stat-cut').textContent = '—';
+  $('stat-z').textContent = '—';
+}
+
+function invalidateLintResult(title, sub, verdictClass = 'verdict verdict-idle') {
+  state.lastResult = null;
+  state.selectedIssueIndex = null;
+  viewer?.setResult(null);
+  $('verdict-banner').className = verdictClass;
+  $('verdict-title').textContent = title;
+  $('verdict-sub').textContent = sub;
+  resetStatsAndIssues();
+}
+
 function runLint() {
   const source = $('gcode-input').value;
   if (!source.trim()) {
-    state.lastResult = null;
-    viewer?.setResult(null);
-    $('verdict-banner').className = 'verdict verdict-idle';
-    $('verdict-title').textContent = 'Ready to Check';
-    $('verdict-sub').textContent = 'Paste G-code, open a file, or load a sample to run safety checks.';
-    clear($('issues-list'));
-    $('stat-errors').textContent = '0';
-    $('stat-warnings').textContent = '0';
-    $('stat-moves').textContent = '0';
-    $('stat-time').textContent = '—';
-    $('stat-cut').textContent = '—';
-    $('stat-z').textContent = '—';
+    invalidateLintResult(
+      'Ready to Check',
+      'Paste G-code, open a file, or load a sample to run safety checks.',
+    );
     return;
   }
 
@@ -160,6 +174,10 @@ function renderLintResult(result) {
     banner.className = 'verdict verdict-fail';
     title.textContent = `STOP — ${summary.errors} Error${summary.errors === 1 ? '' : 's'} Found`;
     sub.textContent = `${summary.warnings} warning${summary.warnings === 1 ? '' : 's'} on ${machine.shortName}. Do not run until errors are resolved.`;
+  } else if (summary.noMotion || parsed.moves.length === 0) {
+    banner.className = 'verdict verdict-warn';
+    title.textContent = 'NO MOVES — Nothing to Cut';
+    sub.textContent = 'Input contains no G0/G1/G2/G3 motion commands (comments or % only).';
   } else if (summary.warnings > 0) {
     banner.className = 'verdict verdict-warn';
     title.textContent = `REVIEW — 0 Errors, ${summary.warnings} Warning${summary.warnings === 1 ? '' : 's'}`;
@@ -223,7 +241,21 @@ function formatDuration(minutes) {
   return m > 0 ? `${m}m ${String(s).padStart(2, '0')}s` : `${s}s`;
 }
 
+function bumpInputSeq() {
+  state.inputSeq += 1;
+  if (state.activeReader) {
+    try {
+      state.activeReader.abort?.();
+    } catch {
+      // Ignore abort errors on completed readers.
+    }
+    state.activeReader = null;
+  }
+  return state.inputSeq;
+}
+
 function loadSample(sample) {
+  bumpInputSeq();
   $('machine-select').value = sample.machineId;
   syncMachineDefaults(sample.machineId);
   $('z-zero').value = sample.zZero;
@@ -262,6 +294,7 @@ function initLinter() {
 
   $('btn-run-lint').addEventListener('click', runLint);
   $('btn-clear-gcode').addEventListener('click', () => {
+    bumpInputSeq();
     $('gcode-input').value = '';
     $('file-meta').textContent = 'No file loaded';
     runLint();
@@ -275,11 +308,26 @@ function initLinter() {
 
   const loadFile = (file) => {
     if (!file) return;
+    const token = bumpInputSeq();
     const reader = new FileReader();
+    state.activeReader = reader;
+    $('file-meta').textContent = `Loading ${file.name}…`;
     reader.onload = () => {
+      if (token !== state.inputSeq) return;
+      state.activeReader = null;
       $('gcode-input').value = String(reader.result ?? '');
       $('file-meta').textContent = `${file.name} (${Math.round(file.size / 1024)} KB)`;
       runLint();
+    };
+    reader.onerror = () => {
+      if (token !== state.inputSeq) return;
+      state.activeReader = null;
+      $('file-meta').textContent = `Failed to read ${file.name}`;
+      invalidateLintResult(
+        'FILE READ FAILED — Could Not Open File',
+        `Unable to read "${file.name}". Check file permissions and try again.`,
+        'verdict verdict-fail',
+      );
     };
     reader.readAsText(file);
   };
@@ -287,6 +335,22 @@ function initLinter() {
   $('gcode-file').addEventListener('change', (e) => loadFile(e.target.files?.[0]));
 
   const textarea = $('gcode-input');
+  textarea.addEventListener('input', () => {
+    bumpInputSeq();
+    if (!textarea.value.trim()) {
+      $('file-meta').textContent = 'No file loaded';
+      invalidateLintResult(
+        'Ready to Check',
+        'Paste G-code, open a file, or load a sample to run safety checks.',
+      );
+      return;
+    }
+    $('file-meta').textContent = 'Edited (not yet checked)';
+    invalidateLintResult(
+      'Changes Not Checked',
+      'Click "Run Pre-Flight Check" to validate the updated G-code.',
+    );
+  });
   const dropWrap = textarea.closest('.gcode-field');
   textarea.addEventListener('dragover', (e) => {
     e.preventDefault();
@@ -342,6 +406,7 @@ function renderTemplateControls() {
       type: 'number',
       step: p.integer ? '1' : state.templateUnits === 'inch' ? '0.05' : '1',
       min: String(p.min ?? 0),
+      max: p.max !== undefined ? String(p.max) : null,
       value: String(val),
       onInput: (e) => {
         state.templateValues[p.key] = Number(e.target.value);
@@ -353,21 +418,47 @@ function renderTemplateControls() {
   }
 }
 
+function setTemplateExportDisabled(disabled) {
+  $('btn-dl-dxf').disabled = disabled;
+  $('btn-dl-svg').disabled = disabled;
+  $('btn-copy-cutlist').disabled = disabled;
+}
+
 function renderTemplatePreview() {
   const tpl = getTemplate(state.templateId);
-  const drawing = tpl.generate(state.templateValues, state.templateUnits);
+  const preview = $('svg-preview');
+  const cutWrap = $('cutlist-wrap');
+  let drawing;
+  try {
+    drawing = tpl.generate(state.templateValues, state.templateUnits);
+  } catch (err) {
+    state.currentDrawing = null;
+    setTemplateExportDisabled(true);
+    $('tpl-dims').textContent = 'Input out of range';
+    clear(preview);
+    preview.appendChild(
+      el(
+        'div',
+        { className: 'tpl-error', role: 'alert' },
+        el('strong', { textContent: 'Cannot generate preview' }),
+        el('span', { textContent: err instanceof Error ? err.message : String(err) }),
+      ),
+    );
+    clear(cutWrap);
+    return;
+  }
+
   state.currentDrawing = drawing;
+  setTemplateExportDisabled(false);
 
   const suffix = state.templateUnits === 'inch' ? 'in' : 'mm';
   $('tpl-dims').textContent = `${drawing.width.toFixed(2)} × ${drawing.height.toFixed(2)} ${suffix} · ${drawing.entities.length} entities`;
 
   const svgStr = toSvg(drawing);
-  const preview = $('svg-preview');
   clear(preview);
   const svgNode = parseSvgElement(svgStr);
   if (svgNode) preview.appendChild(svgNode);
 
-  const cutWrap = $('cutlist-wrap');
   clear(cutWrap);
   const tbody = el('tbody');
   for (const row of drawing.cutList) {
@@ -444,8 +535,14 @@ function initTemplates() {
   setUnits('inch');
 }
 
-initTheme();
-initTabs();
-initGadgetsDrawer();
-initLinter();
-initTemplates();
+export function initApp() {
+  initTheme();
+  initTabs();
+  initGadgetsDrawer();
+  initLinter();
+  initTemplates();
+}
+
+if (typeof document !== 'undefined' && document.getElementById('machine-select')) {
+  initApp();
+}

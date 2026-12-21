@@ -643,6 +643,24 @@ textarea {
   max-height: 480px;
 }
 
+.tpl-error {
+  max-width: 420px;
+  padding: 0.9rem 1rem;
+  border-radius: 0.5rem;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.86rem;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .cutlist-table {
   width: 100%;
   border-collapse: collapse;

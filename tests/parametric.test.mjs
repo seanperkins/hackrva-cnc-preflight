@@ -100,6 +100,38 @@ test('dogbone box supports 5-panel open top and 6-panel closed lid with reliefs'
   assert.ok(reliefRow && reliefRow.qty > 0, 'expected dogbone reliefs on box panels');
 });
 
+test('regression [EXE-6]: parametric generators reject unbounded counts/dimensions before allocating', () => {
+  const tray = TEMPLATES.find((t) => t.id === 'router-bit-tray');
+  assert.throws(
+    () => tray.generate({ halfCount: 1e9, quarterCount: 0, eighthCount: 0, er20Count: 0, clearance: 0.02, margin: 0.75 }, 'inch'),
+    /exceeds the safe browser limit/,
+  );
+
+  const dogGrid = TEMPLATES.find((t) => t.id === 'bench-dog-grid');
+  assert.throws(
+    () => dogGrid.generate({ boardWidth: 1e6, boardHeight: 1e6, holeDiameter: 0.75, pitch: 4, margin: 0 }, 'inch'),
+    /exceeds the safe browser limit/,
+  );
+
+  const box = TEMPLATES.find((t) => t.id === 'dogbone-finger-box');
+  assert.throws(
+    () => box.generate({ boxWidth: 1e6, boxDepth: 6, boxHeight: 4, thickness: 0.5, fingerWidth: 1, clearance: 0.01, bitDiameter: 0.25, includeLid: 1 }, 'inch'),
+    /exceeds the safe browser limit/,
+  );
+
+  const clamps = TEMPLATES.find((t) => t.id === 'avid-holddown-clamps');
+  assert.throws(
+    () => clamps.generate({ clampLength: 5, clampWidth: 1.5, slotWidth: 0.34, camRadius: 1.1, quantity: 1e9 }, 'inch'),
+    /exceeds the safe browser limit/,
+  );
+
+  const divider = TEMPLATES.find((t) => t.id === 'cross-lap-divider');
+  assert.throws(
+    () => divider.generate({ panelWidth: 18, panelHeight: 14, slotCount: 1e9, thickness: 0.75, clearance: 0.015, bitDiameter: 0.25 }, 'inch'),
+    /exceeds the safe browser limit/,
+  );
+});
+
 test('toDxfR12 rejects non-finite coordinates instead of emitting NaN', () => {
   assert.throws(() => {
     toDxfR12({

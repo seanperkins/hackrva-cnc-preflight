@@ -1,6 +1,21 @@
 import { applyDogbones, roundedRectPoints } from './dogbone.js';
 import { INCH_TO_MM } from '../linter/machines.js';
 
+export const PARAMETRIC_LIMITS = Object.freeze({
+  MAX_DOG_GRID: 1600,
+  MAX_BIT_HOLES_PER_ROW: 200,
+  MAX_BIT_HOLES_TOTAL: 600,
+  MAX_CLAMPS: 24,
+  MAX_FINGERS_PER_EDGE: 99,
+  MAX_SLOTS: 24,
+});
+
+function assertBound(value, max, label) {
+  if (!Number.isFinite(value) || value > max) {
+    throw new Error(`${label} exceeds the safe browser limit of ${max} (got ${value}). Reduce the size or count and try again.`);
+  }
+}
+
 function convert(valIn, units) {
   return units === 'inch' ? valIn : Number((valIn * INCH_TO_MM).toFixed(3));
 }
@@ -47,7 +62,8 @@ function fingerEdge(p0, p1, outward, thickness, fingerWidth, clearance, mode) {
   const ny = outward[1];
 
   let count = Math.max(3, Math.floor(len / fingerWidth));
-  if (count % 2 === 0) count += 1; // Odd count keeps both corners symmetrical
+  if (count % 2 === 0) count += 1;
+  assertBound(count, PARAMETRIC_LIMITS.MAX_FINGERS_PER_EDGE, 'Fingers per box edge');
   const seg = len / count;
   const pts = [[p0[0], p0[1]]];
 
@@ -130,6 +146,7 @@ export const TEMPLATES = Object.freeze([
       const usableH = Math.max(0, boardH - margin * 2);
       const cols = Math.max(1, Math.floor(usableW / pitch + 1e-9) + 1);
       const rows = Math.max(1, Math.floor(usableH / pitch + 1e-9) + 1);
+      assertBound(cols * rows, PARAMETRIC_LIMITS.MAX_DOG_GRID, 'Bench dog hole count');
       const startX = (boardW - (cols - 1) * pitch) / 2;
       const startY = (boardH - (rows - 1) * pitch) / 2;
 
@@ -165,10 +182,10 @@ export const TEMPLATES = Object.freeze([
     name: 'Router Bit & Collet Storage Tray',
     description: 'Shop organizer with 1/2", 1/4", and 1/8" shank holes plus ER20 collet pockets.',
     params: [
-      { key: 'halfCount', label: '1/2" Bit Holes', defaultIn: 6, defaultMm: 6, min: 0, integer: true },
-      { key: 'quarterCount', label: '1/4" Bit Holes', defaultIn: 8, defaultMm: 8, min: 0, integer: true },
-      { key: 'eighthCount', label: '1/8" Bit Holes', defaultIn: 8, defaultMm: 8, min: 0, integer: true },
-      { key: 'er20Count', label: 'ER20 Collet Pockets', defaultIn: 4, defaultMm: 4, min: 0, integer: true },
+      { key: 'halfCount', label: '1/2" Bit Holes', defaultIn: 6, defaultMm: 6, min: 0, max: PARAMETRIC_LIMITS.MAX_BIT_HOLES_PER_ROW, integer: true },
+      { key: 'quarterCount', label: '1/4" Bit Holes', defaultIn: 8, defaultMm: 8, min: 0, max: PARAMETRIC_LIMITS.MAX_BIT_HOLES_PER_ROW, integer: true },
+      { key: 'eighthCount', label: '1/8" Bit Holes', defaultIn: 8, defaultMm: 8, min: 0, max: PARAMETRIC_LIMITS.MAX_BIT_HOLES_PER_ROW, integer: true },
+      { key: 'er20Count', label: 'ER20 Collet Pockets', defaultIn: 4, defaultMm: 4, min: 0, max: PARAMETRIC_LIMITS.MAX_BIT_HOLES_PER_ROW, integer: true },
       { key: 'clearance', label: 'Hole Clearance', defaultIn: 0.02, defaultMm: 0.5, min: 0 },
       { key: 'margin', label: 'Tray Border', defaultIn: 0.75, defaultMm: 18, min: 0.2 },
     ],
@@ -177,6 +194,11 @@ export const TEMPLATES = Object.freeze([
       const quarterCount = Math.round(num(values.quarterCount, 8, 0));
       const eighthCount = Math.round(num(values.eighthCount, 8, 0));
       const er20Count = Math.round(num(values.er20Count, 4, 0));
+      assertBound(halfCount, PARAMETRIC_LIMITS.MAX_BIT_HOLES_PER_ROW, '1/2" bit hole count');
+      assertBound(quarterCount, PARAMETRIC_LIMITS.MAX_BIT_HOLES_PER_ROW, '1/4" bit hole count');
+      assertBound(eighthCount, PARAMETRIC_LIMITS.MAX_BIT_HOLES_PER_ROW, '1/8" bit hole count');
+      assertBound(er20Count, PARAMETRIC_LIMITS.MAX_BIT_HOLES_PER_ROW, 'ER20 collet pocket count');
+      assertBound(halfCount + quarterCount + eighthCount + er20Count, PARAMETRIC_LIMITS.MAX_BIT_HOLES_TOTAL, 'Total tray holes and pockets');
       const clearance = num(values.clearance, units === 'inch' ? 0.02 : 0.5, 0);
       const margin = num(values.margin, units === 'inch' ? 0.75 : 18, 0.2);
 
@@ -237,14 +259,16 @@ export const TEMPLATES = Object.freeze([
       { key: 'clampWidth', label: 'Clamp Width', defaultIn: 1.5, defaultMm: 38, min: 0.75 },
       { key: 'slotWidth', label: 'Bolt Slot Width', defaultIn: 0.34, defaultMm: 8.5, min: 0.15 },
       { key: 'camRadius', label: 'Cam Base Radius', defaultIn: 1.1, defaultMm: 28, min: 0.5 },
-      { key: 'quantity', label: 'Quantity (each)', defaultIn: 4, defaultMm: 4, min: 1, integer: true },
+      { key: 'quantity', label: 'Quantity (each)', defaultIn: 4, defaultMm: 4, min: 1, max: PARAMETRIC_LIMITS.MAX_CLAMPS, integer: true },
     ],
     generate(values, units = 'mm') {
       const len = num(values.clampLength, convert(5, units), convert(2, units));
       const wid = num(values.clampWidth, convert(1.5, units), convert(0.75, units));
       const slotW = Math.min(wid * 0.5, num(values.slotWidth, convert(0.34, units), convert(0.15, units)));
       const camR = num(values.camRadius, convert(1.1, units), convert(0.5, units));
-      const qty = Math.min(12, Math.round(num(values.quantity, 4, 1)));
+      const rawQty = Math.round(num(values.quantity, 4, 1));
+      assertBound(rawQty, PARAMETRIC_LIMITS.MAX_CLAMPS, 'Clamp quantity');
+      const qty = rawQty;
       const gap = convert(0.45, units);
 
       const entities = [];
@@ -390,7 +414,7 @@ export const TEMPLATES = Object.freeze([
     params: [
       { key: 'panelWidth', label: 'Panel Width', defaultIn: 18, defaultMm: 450, min: 4 },
       { key: 'panelHeight', label: 'Panel Height', defaultIn: 14, defaultMm: 350, min: 3 },
-      { key: 'slotCount', label: 'Slots per Panel', defaultIn: 2, defaultMm: 2, min: 1, integer: true },
+      { key: 'slotCount', label: 'Slots per Panel', defaultIn: 2, defaultMm: 2, min: 1, max: PARAMETRIC_LIMITS.MAX_SLOTS, integer: true },
       { key: 'thickness', label: 'Material Thickness', defaultIn: 0.75, defaultMm: 18, min: 0.1 },
       { key: 'clearance', label: 'Fit Clearance', defaultIn: 0.015, defaultMm: 0.35, min: 0 },
       { key: 'bitDiameter', label: 'Bit Diameter', defaultIn: 0.25, defaultMm: 6.35, min: 0.0625 },
@@ -398,7 +422,8 @@ export const TEMPLATES = Object.freeze([
     generate(values, units = 'mm') {
       const W = num(values.panelWidth, convert(18, units), convert(4, units));
       const H = num(values.panelHeight, convert(14, units), convert(3, units));
-      const slots = Math.min(8, Math.max(1, Math.round(num(values.slotCount, 2, 1))));
+      const slots = Math.max(1, Math.round(num(values.slotCount, 2, 1)));
+      assertBound(slots, PARAMETRIC_LIMITS.MAX_SLOTS, 'Slots per panel');
       const T = num(values.thickness, convert(0.75, units), convert(0.1, units));
       const clr = num(values.clearance, convert(0.015, units), 0);
       const bitD = num(values.bitDiameter, convert(0.25, units), 0.01);

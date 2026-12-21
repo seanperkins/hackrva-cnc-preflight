@@ -180,6 +180,51 @@ test('rule: unsafe-tool-change and missing-footer', () => {
   assert.ok(issueIds(noFooter).has('missing-footer'));
 });
 
+test('regression [EXE-2]: comments or % only yields no-motion and passed=false', () => {
+  for (const input of ['%', '(comment only)\n; another comment\n', '%\n(header)\n%']) {
+    const res = validateGcode(input, { machineId: 'avid-pro6096' });
+    assert.equal(res.parsed.moves.length, 0);
+    assert.equal(res.summary.noMotion, true);
+    assert.equal(res.summary.passed, false);
+    assert.ok(issueIds(res).has('no-motion'));
+  }
+});
+
+test('regression [EXE-4]: G18/G19 arcs validate missing params and modal full-circle arcs emit', () => {
+  const g18Bad = validateGcode('G21 G90\nG18\nG0 Z5\nG2 X10 F100\nM30', { machineId: 'avid-pro6096' });
+  assert.ok(issueIds(g18Bad).has('arc-invalid'));
+  assert.equal(g18Bad.summary.passed, false);
+
+  const g19Bad = validateGcode('G21 G90\nG19\nG0 Z5\nG3 Y10 F100\nM30', { machineId: 'avid-pro6096' });
+  assert.ok(issueIds(g19Bad).has('arc-invalid'));
+  assert.equal(g19Bad.summary.passed, false);
+
+  const g18Good = parseGcode('G21 G90\nG18\nG0 X0 Z0\nG2 X10 Z10 I10 K0 F100\nM30');
+  assert.equal(g18Good.arcErrors.length, 0);
+  assert.ok(g18Good.moves[1].points.length > 4);
+
+  const modalCircles = parseGcode('G21 G90\nG0 X10 Y0\nG2 I-10 J0 F100\nI-10 J0\nM30');
+  assert.equal(modalCircles.arcErrors.length, 0);
+  assert.equal(modalCircles.moves.length, 3);
+  assert.equal(modalCircles.moves[2].type, 'G2');
+  assert.ok(modalCircles.moves[2].lengthMm > 60);
+});
+
+test('regression [EXE-5]: G20/G21 applies to the whole block regardless of word order', () => {
+  const g21After = parseGcode('G20 G90\nG0 Z1\nG1 X1 F60 G21\nM30');
+  const g21Before = parseGcode('G20 G90\nG0 Z1\nG1 G21 X1 F60\nM30');
+  assert.equal(g21After.moves[1].feedMmMin, g21Before.moves[1].feedMmMin);
+  assert.equal(g21After.moves[1].feedMmMin, 60);
+  assert.equal(g21After.moves[1].to.x, g21Before.moves[1].to.x);
+  assert.equal(g21After.moves[1].to.x, 1);
+  assert.equal(g21After.estimatedMinutes, g21Before.estimatedMinutes);
+
+  const g20After = parseGcode('G21 G90\nG0 Z10\nG1 X1 F60 G20\nM30');
+  const g20Before = parseGcode('G21 G90\nG0 Z10\nG1 G20 X1 F60\nM30');
+  assert.equal(g20After.moves[1].feedMmMin, g20Before.moves[1].feedMmMin);
+  assert.equal(g20After.moves[1].to.x, g20Before.moves[1].to.x);
+});
+
 test('rule: plunge-too-fast catches vertical rapid-like G1 plunges', () => {
   const res = validateGcode('G21 G90\nM3 S16000\nG0 Z5\nG1 Z-5 F1200\nM5\nM30', {
     machineId: 'xcarve',
