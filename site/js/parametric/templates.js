@@ -218,6 +218,9 @@ export const TEMPLATES = Object.freeze([
       const trayH = rows.length
         ? rows.reduce((sum, r) => sum + r.dia, 0) + (rows.length - 1) * rowGap + margin * 2
         : convert(4, units);
+      if (!Number.isFinite(trayW) || !Number.isFinite(trayH)) {
+        throw new Error('Tray dimensions overflowed numeric range; reduce tray border or hole clearance.');
+      }
 
       const entities = [rectEntity(0, 0, trayW, trayH, 'CUT_OUTSIDE', convert(0.25, units))];
       const cutList = [

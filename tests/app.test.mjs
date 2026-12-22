@@ -99,10 +99,12 @@ function installFakeDom() {
       this.result = null;
       this.onload = null;
       this.onerror = null;
+      this.aborted = false;
       this.file = null;
       readers.push(this);
     }
     readAsText(file) { this.file = file; }
+    abort() { this.aborted = true; }
     complete(text) {
       this.result = text;
       this.onload?.();
@@ -165,16 +167,18 @@ test('app handlers keep verdict, file reads, templates, and setup checks fail-cl
   fileInput.files = [{ name: 'B.nc', size: 200 }];
   fileInput.dispatch('change');
   const [readerA, readerB] = readers.slice(-2);
+  assert.equal(readerA.aborted, true);
   readerB.complete('G20 G90\nM3 S16000\nG0 Z0.25\nG1 X1 F30\nM5\nM30');
   readerA.complete('STALE A CONTENT');
   assert.match(byId.get('file-meta').textContent, /^B\.nc/);
   assert.ok(!byId.get('gcode-input').value.includes('STALE A'));
 
-  // Clear while file C is in flight ignores C completion
+  // Clear while file C is in flight aborts C and ignores C completion
   fileInput.files = [{ name: 'C.nc', size: 300 }];
   fileInput.dispatch('change');
   const readerC = readers[readers.length - 1];
   byId.get('btn-clear-gcode').dispatch('click');
+  assert.equal(readerC.aborted, true);
   readerC.complete('G20 G90\nG0 X5');
   assert.equal(byId.get('gcode-input').value, '');
   assert.equal(byId.get('file-meta').textContent, 'No file loaded');
@@ -216,6 +220,22 @@ test('app handlers keep verdict, file reads, templates, and setup checks fail-cl
   assert.equal(previewImg?.tagName, 'IMG');
   assert.match(previewImg.getAttribute('src') ?? '', /^data:image\/svg\+xml,/);
   assert.ok(previewImg.getAttribute('alt'));
+
+  // Overflowing Tray Border (1e308) fails through the recoverable error path
+  const marginLabel = byId.get('template-params').children[5];
+  const marginInput = marginLabel.children[1];
+  marginInput.value = '1e308';
+  marginInput.dispatch('input');
+  assert.equal(byId.get('btn-dl-dxf').disabled, true);
+  assert.equal(byId.get('btn-dl-svg').disabled, true);
+  assert.equal(byId.get('btn-copy-cutlist').disabled, true);
+  assert.equal(byId.get('tpl-dims').textContent, 'Input out of range');
+  assert.equal(byId.get('cutlist-wrap').children.length, 0);
+  assert.equal(byId.get('svg-preview').children[0]?.getAttribute('role'), 'alert');
+  marginInput.value = '0.75';
+  marginInput.dispatch('input');
+  assert.equal(byId.get('btn-dl-dxf').disabled, false);
+  assert.equal(byId.get('svg-preview').children[0]?.tagName, 'IMG');
 
   // Blank stock thickness / rpm-min fails closed with INVALID SETUP
   byId.get('gcode-input').value = 'G20 G90\nS16000 M3\nG0 Z0.25\nG1 X1 F30\nM5\nM30';

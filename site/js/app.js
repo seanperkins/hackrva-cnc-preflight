@@ -11,6 +11,7 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   inputSeq: 0,
+  activeReader: null,
   sourceBlocked: null,
   templateId: TEMPLATES[0].id,
   templateUnits: 'inch',
@@ -269,6 +270,11 @@ function formatDuration(minutes) {
 function bumpInputSeq() {
   state.inputSeq += 1;
   state.sourceBlocked = null;
+  if (state.activeReader) {
+    const prev = state.activeReader;
+    state.activeReader = null;
+    prev.abort?.();
+  }
   return state.inputSeq;
 }
 
@@ -341,6 +347,7 @@ function initLinter() {
     }
     const token = bumpInputSeq();
     const reader = new FileReader();
+    state.activeReader = reader;
     const pending = {
       title: 'Loading File…',
       sub: `Reading "${file.name}" locally in your browser.`,
@@ -352,6 +359,7 @@ function initLinter() {
     invalidateLintResult(pending.title, pending.sub, pending.verdictClass);
     reader.onload = () => {
       if (token !== state.inputSeq) return;
+      state.activeReader = null;
       state.sourceBlocked = null;
       $('gcode-input').value = String(reader.result ?? '');
       $('file-meta').textContent = `${file.name} (${Math.round(file.size / 1024)} KB)`;
@@ -359,6 +367,7 @@ function initLinter() {
     };
     reader.onerror = () => {
       if (token !== state.inputSeq) return;
+      state.activeReader = null;
       const failed = {
         title: 'FILE READ FAILED — Could Not Open File',
         sub: `Unable to read "${file.name}". Check file permissions and try again.`,
@@ -469,8 +478,13 @@ function renderTemplatePreview() {
   const preview = $('svg-preview');
   const cutWrap = $('cutlist-wrap');
   let drawing;
+  let svg;
   try {
     drawing = tpl.generate(state.templateValues, state.templateUnits);
+    if (!Number.isFinite(drawing.width) || !Number.isFinite(drawing.height)) {
+      throw new Error('Generated drawing dimensions overflowed finite bounds.');
+    }
+    svg = toSvg(drawing);
   } catch (err) {
     state.currentDrawing = null;
     setTemplateExportDisabled(true);
@@ -497,7 +511,7 @@ function renderTemplatePreview() {
   clear(preview);
   preview.appendChild(
     el('img', {
-      src: `data:image/svg+xml,${encodeURIComponent(toSvg(drawing))}`,
+      src: `data:image/svg+xml,${encodeURIComponent(svg)}`,
       alt: drawing.title,
     }),
   );
