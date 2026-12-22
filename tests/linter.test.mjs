@@ -316,6 +316,14 @@ test('G18/G19 vertical tangent exceeds plunge limit even on small arcs', () => {
   assert.ok(issueIds(res).has('plunge-too-fast'), `expected plunge-too-fast, got ${[...issueIds(res)]}`);
   const arcMove = res.parsed.moves[1];
   assert.ok(Math.abs(arcMove.maxDownwardRatio - 1) < 1e-9, `expected exact vertical tangent ratio 1, got ${arcMove.maxDownwardRatio}`);
+
+  const g19Res = validateGcode('G21 G90\nM3 S16000\nG0 Z2\nG19 G2 Y0 Z-2 J0 K-2 F1600\nM5\nM30', {
+    machineId: 'avid-pro6096',
+  });
+  const g19Plunge = g19Res.issues.find((i) => i.id === 'plunge-too-fast');
+  assert.equal(g19Plunge?.severity, 'warning');
+  const g19ArcMove = g19Res.parsed.moves[1];
+  assert.ok(Math.abs(g19ArcMove.maxDownwardRatio - 1) < 1e-9, `expected exact G19 vertical tangent ratio 1, got ${g19ArcMove.maxDownwardRatio}`);
 });
 
 test('bare CR line endings split cleanly and duplicate axis words fail closed', () => {
