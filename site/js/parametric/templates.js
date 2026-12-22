@@ -1,7 +1,7 @@
 import { applyDogbones, roundedRectPoints } from './dogbone.js';
 import { INCH_TO_MM } from '../linter/machines.js';
 
-export const PARAMETRIC_LIMITS = Object.freeze({
+const PARAMETRIC_LIMITS = Object.freeze({
   MAX_DOG_GRID: 1600,
   MAX_BIT_HOLES_PER_ROW: 200,
   MAX_BIT_HOLES_TOTAL: 600,
@@ -138,9 +138,6 @@ export const TEMPLATES = Object.freeze([
       if (margin + 1e-9 < holeD / 2) {
         throw new Error(`Edge margin (${fmt(margin, units)}) must be at least half the dog hole diameter (${fmt(holeD / 2, units)}) so holes stay inside the board.`);
       }
-      if (boardW + 1e-9 < holeD || boardH + 1e-9 < holeD) {
-        throw new Error(`Board dimensions must be at least the dog hole diameter (${fmt(holeD, units)}).`);
-      }
       if (boardW + 1e-9 < margin * 2 || boardH + 1e-9 < margin * 2) {
         throw new Error(`Board dimensions must be at least twice the edge margin (${fmt(margin * 2, units)}).`);
       }
@@ -270,9 +267,8 @@ export const TEMPLATES = Object.freeze([
       const wid = num(values.clampWidth, convert(1.5, units), convert(0.75, units));
       const slotW = Math.min(wid * 0.5, num(values.slotWidth, convert(0.34, units), convert(0.15, units)));
       const camR = num(values.camRadius, convert(1.1, units), convert(0.5, units));
-      const rawQty = Math.round(num(values.quantity, 4, 1));
-      assertBound(rawQty, PARAMETRIC_LIMITS.MAX_CLAMPS, 'Clamp quantity');
-      const qty = rawQty;
+      const qty = Math.round(num(values.quantity, 4, 1));
+      assertBound(qty, PARAMETRIC_LIMITS.MAX_CLAMPS, 'Clamp quantity');
       const gap = convert(0.45, units);
 
       const entities = [];

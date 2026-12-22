@@ -43,10 +43,6 @@ export function stripCommentsWithErrors(rawLine) {
   return { text: out.trim(), error };
 }
 
-export function stripComments(rawLine) {
-  return stripCommentsWithErrors(rawLine).text;
-}
-
 function parseWords(text) {
   const cleaned = text.replace(LINE_NUM_RE, '');
   const words = [];
@@ -59,7 +55,6 @@ function parseWords(text) {
     if (gap) unknownTokens.push(gap);
     words.push({
       letter: match[1].toUpperCase(),
-      rawValue: match[2],
       value: Number(match[2]),
     });
     cursor = WORD_RE.lastIndex;
@@ -80,15 +75,11 @@ const PLANE_AXES = Object.freeze({
 });
 
 function angleInSweep(baseAngle, a0, sweep) {
-  let delta = baseAngle - a0;
-  if (sweep >= 0) {
-    while (delta < 0) delta += Math.PI * 2;
-    while (delta >= Math.PI * 2) delta -= Math.PI * 2;
-    return delta <= sweep ? delta : null;
-  }
-  while (delta > 0) delta -= Math.PI * 2;
-  while (delta <= -Math.PI * 2) delta += Math.PI * 2;
-  return delta >= sweep ? delta : null;
+  const dir = sweep >= 0 ? 1 : -1;
+  let delta = (baseAngle - a0) * dir;
+  while (delta < 0) delta += Math.PI * 2;
+  while (delta >= Math.PI * 2) delta -= Math.PI * 2;
+  return delta <= Math.abs(sweep) ? delta * dir : null;
 }
 
 function buildArc({ from, to, plane, arcOffsetsMm, rMm, clockwise, arcDistanceMode, units, line }) {
@@ -306,7 +297,6 @@ export function parseGcode(source, options = {}) {
     distanceMode: 'absolute',
     arcDistanceMode: 'incremental',
     plane: 'XY',
-    workOffset: 'G54',
     motionMode: null,
     feedMmMin: null,
     rpm: null,
@@ -392,7 +382,7 @@ export function parseGcode(source, options = {}) {
     for (const w of words) {
       if (w.letter === 'G') {
         const code = normalizeCode('G', w.value);
-        codes.push({ line: lineNum, code, letter: 'G', value: w.value });
+        codes.push({ line: lineNum, code });
         if (UNMODELED_CODES.has(code)) {
           parseErrors.push({
             line: lineNum,
@@ -415,14 +405,13 @@ export function parseGcode(source, options = {}) {
         } else if (code === 'G19') {
           state.plane = 'YZ';
         } else if (w.value >= 54 && w.value <= 59.9) {
-          state.workOffset = code;
           workOffsets.add(code);
         } else if (code === 'G0' || code === 'G1' || code === 'G2' || code === 'G3') {
           state.motionMode = code;
         }
       } else if (w.letter === 'M') {
         const code = normalizeCode('M', w.value);
-        codes.push({ line: lineNum, code, letter: 'M', value: w.value });
+        codes.push({ line: lineNum, code });
         if (UNMODELED_CODES.has(code)) {
           parseErrors.push({
             line: lineNum,

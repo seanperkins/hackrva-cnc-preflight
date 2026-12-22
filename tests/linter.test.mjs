@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { INCH_TO_MM, resolveMachine } from '../site/js/linter/machines.js';
-import { parseGcode, stripComments } from '../site/js/linter/parser.js';
+import { parseGcode, stripCommentsWithErrors } from '../site/js/linter/parser.js';
 import { SAMPLES } from '../site/js/linter/samples.js';
 import { validateGcode } from '../site/js/linter/validator.js';
 
@@ -9,19 +9,19 @@ function issueIds(result) {
   return new Set(result.issues.map((i) => i.id));
 }
 
-test('stripComments removes parenthetical and semicolon comments outside parens', () => {
-  assert.equal(stripComments('N10 G1 (move right) X1.5 ; end'), 'N10 G1  X1.5');
-  assert.equal(stripComments('(full line comment)'), '');
-  assert.equal(stripComments('(note; check) G0 Z-30'), 'G0 Z-30');
+test('stripCommentsWithErrors removes parenthetical and semicolon comments outside parens', () => {
+  assert.equal(stripCommentsWithErrors('N10 G1 (move right) X1.5 ; end').text, 'N10 G1  X1.5');
+  assert.equal(stripCommentsWithErrors('(full line comment)').text, '');
+  assert.equal(stripCommentsWithErrors('(note; check) G0 Z-30').text, 'G0 Z-30');
 });
 
-test('regression [chaos #1]: semicolon inside parentheses does not truncate G-code', () => {
+test('semicolon inside parentheses does not truncate G-code', () => {
   const res = validateGcode('G21 G90\nG0 Z5\n(note; check) G0 Z-30\nM5\nM30', { machineId: 'avid-pro6096' });
   assert.equal(res.parsed.moves.length, 2);
   assert.ok(issueIds(res).has('rapid-plunge'));
 });
 
-test('regression [chaos #4]: exact cardinal extrema catch full-circle arc travel violations', () => {
+test('exact cardinal extrema catch full-circle arc travel violations', () => {
   const res = validateGcode('G21 G90\nG0 Z5\nG2 I762 J30 F200\nM5\nM30', { machineId: 'avid-pro6096' });
   const spanX = res.parsed.bounds.maxX - res.parsed.bounds.minX;
   assert.ok(spanX > 1525, `expected exact X span > 1525, got ${spanX}`);
@@ -202,7 +202,7 @@ test('rule: unsafe-tool-change and missing-footer', () => {
   assert.ok(issueIds(noFooter).has('missing-footer'));
 });
 
-test('regression [EXE-2]: comments or % only yields no-motion and passed=false', () => {
+test('comments or % only yields no-motion and passed=false', () => {
   for (const input of ['%', '(comment only)\n; another comment\n', '%\n(header)\n%']) {
     const res = validateGcode(input, { machineId: 'avid-pro6096' });
     assert.equal(res.parsed.moves.length, 0);
@@ -212,7 +212,7 @@ test('regression [EXE-2]: comments or % only yields no-motion and passed=false',
   }
 });
 
-test('regression [EXE-4]: G18/G19 arcs validate missing params and modal full-circle arcs emit', () => {
+test('G18/G19 arcs validate missing params and modal full-circle arcs emit', () => {
   const g18Bad = validateGcode('G21 G90\nG18\nG0 Z5\nG2 X10 F100\nM30', { machineId: 'avid-pro6096' });
   assert.ok(issueIds(g18Bad).has('arc-invalid'));
   assert.equal(g18Bad.summary.passed, false);
@@ -232,7 +232,7 @@ test('regression [EXE-4]: G18/G19 arcs validate missing params and modal full-ci
   assert.ok(modalCircles.moves[2].lengthMm > 60);
 });
 
-test('regression [EXE-5]: G20/G21 applies to the whole block regardless of word order', () => {
+test('G20/G21 applies to the whole block regardless of word order', () => {
   const g21After = parseGcode('G20 G90\nG0 Z1\nG1 X1 F60 G21\nM30');
   const g21Before = parseGcode('G20 G90\nG0 Z1\nG1 G21 X1 F60\nM30');
   assert.equal(g21After.moves[1].feedMmMin, g21Before.moves[1].feedMmMin);
@@ -247,7 +247,7 @@ test('regression [EXE-5]: G20/G21 applies to the whole block regardless of word 
   assert.equal(g20After.moves[1].to.x, g20Before.moves[1].to.x);
 });
 
-test('regression [EXE-4 follow-up]: vertical-plane arc catches cut-spindle-off, spoilboard-gouge, and plunge-too-fast', () => {
+test('vertical-plane arc catches cut-spindle-off, spoilboard-gouge, and plunge-too-fast', () => {
   const res = validateGcode('G21 G90\nG18\nG0 Z5\nG0 X30\nG2 X90 I30 K0 F100\nM30', { machineId: 'avid-pro6096' });
   const ids = issueIds(res);
   assert.equal(res.summary.passed, false);
@@ -260,7 +260,7 @@ test('regression [EXE-4 follow-up]: vertical-plane arc catches cut-spindle-off, 
   assert.ok(issueIds(fastRes).has('plunge-too-fast'));
 });
 
-test('regression [PENTEST-1]: nested and unclosed parens fail closed and trailing G-code is parsed', () => {
+test('nested and unclosed parens fail closed and trailing G-code is parsed', () => {
   const nested = validateGcode('G21 G90\nS16000 M3\nG0 Z5\n((decoy) G0 Z-50 )\nG1 X10 Z-1 F500\nG0 Z5\nM5\nM30', {
     machineId: 'xcarve',
   });
@@ -273,7 +273,7 @@ test('regression [PENTEST-1]: nested and unclosed parens fail closed and trailin
   assert.ok(issueIds(unclosed).has('parse-error'));
 });
 
-test('regression [PENTEST-2]: zero-move spindle, macros, unmodeled cycles, and garbage fail closed', () => {
+test('zero-move spindle, macros, unmodeled cycles, and garbage fail closed', () => {
   const spindleOnly = validateGcode('M3 S16000', { machineId: 'avid-pro6096' });
   assert.equal(spindleOnly.summary.passed, false);
   assert.ok(issueIds(spindleOnly).has('no-motion'));
@@ -296,7 +296,7 @@ test('regression [PENTEST-2]: zero-move spindle, macros, unmodeled cycles, and g
   }
 });
 
-test('regression [PENTEST-3]: bare M3, same-line M3 S0 after S3000, and negative S are errors', () => {
+test('bare M3, same-line M3 S0 after S3000, and negative S are errors', () => {
   const bare = validateGcode('G20 G90\nM3\nG0 Z0.5\nG1 Z-0.5 F30\nM5\nM30', { machineId: 'avid-pro6096' });
   assert.equal(bare.issues.find((i) => i.id === 'rpm-out-of-range')?.severity, 'error');
 
@@ -309,7 +309,7 @@ test('regression [PENTEST-3]: bare M3, same-line M3 S0 after S3000, and negative
   assert.equal(neg.issues.find((i) => i.id === 'rpm-out-of-range')?.severity, 'error');
 });
 
-test('regression [chaos #1 analytic plunge]: G18/G19 vertical tangent exceeds plunge limit even on small arcs', () => {
+test('G18/G19 vertical tangent exceeds plunge limit even on small arcs', () => {
   const res = validateGcode('G21 G90\nM3 S16000\nG0 Z1\nG18\nG2 X0 Z1 I0 K-2 F1600\nM5\nM30', {
     machineId: 'avid-pro6096',
   });
@@ -318,7 +318,7 @@ test('regression [chaos #1 analytic plunge]: G18/G19 vertical tangent exceeds pl
   assert.ok(Math.abs(arcMove.maxDownwardRatio - 1) < 1e-9, `expected exact vertical tangent ratio 1, got ${arcMove.maxDownwardRatio}`);
 });
 
-test('regression [chaos #3]: bare CR line endings split cleanly and duplicate axis words fail closed', () => {
+test('bare CR line endings split cleanly and duplicate axis words fail closed', () => {
   const crRes = validateGcode('G21 G90\rG0 Z5\rG0 Z-30\rG0 Z5\rM5\rM30', { machineId: 'avid-pro6096' });
   assert.equal(crRes.parsed.moves.length, 3);
   assert.ok(issueIds(crRes).has('rapid-plunge'));

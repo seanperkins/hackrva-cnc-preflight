@@ -1,9 +1,9 @@
-import { clear, el, renderDrawingSvgElement, triggerDownload } from './dom.js';
+import { clear, el, triggerDownload } from './dom.js';
 import { formatLength, fromMm, getMachineList, resolveMachine, toMm } from './linter/machines.js';
 import { SAMPLES } from './linter/samples.js';
 import { validateGcode } from './linter/validator.js';
 import { ToolpathViewer } from './linter/viewer.js';
-import { formatCutList, LAYER_COLORS, toDxfR12, toSvg } from './parametric/dxf.js';
+import { formatCutList, toDxfR12, toSvg } from './parametric/dxf.js';
 import { getTemplate, TEMPLATES } from './parametric/templates.js';
 
 const MAX_GCODE_FILE_BYTES = 10 * 1024 * 1024;
@@ -11,7 +11,6 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   inputSeq: 0,
-  activeReader: null,
   sourceBlocked: null,
   templateId: TEMPLATES[0].id,
   templateUnits: 'inch',
@@ -197,7 +196,7 @@ function renderLintResult(result) {
   const title = $('verdict-title');
   const sub = $('verdict-sub');
 
-  if (summary.noMotion && summary.errors === 1 && issues.some((i) => i.id === 'no-motion')) {
+  if (summary.noMotion && summary.errors === 1) {
     banner.className = 'verdict verdict-fail';
     title.textContent = 'NO MOVES — Nothing to Cut';
     sub.textContent = 'Input contains no G0/G1/G2/G3 motion commands (comments or % only).';
@@ -270,14 +269,6 @@ function formatDuration(minutes) {
 function bumpInputSeq() {
   state.inputSeq += 1;
   state.sourceBlocked = null;
-  if (state.activeReader) {
-    try {
-      state.activeReader.abort?.();
-    } catch {
-      // Ignore abort errors on completed readers.
-    }
-    state.activeReader = null;
-  }
   return state.inputSeq;
 }
 
@@ -350,7 +341,6 @@ function initLinter() {
     }
     const token = bumpInputSeq();
     const reader = new FileReader();
-    state.activeReader = reader;
     const pending = {
       title: 'Loading File…',
       sub: `Reading "${file.name}" locally in your browser.`,
@@ -362,7 +352,6 @@ function initLinter() {
     invalidateLintResult(pending.title, pending.sub, pending.verdictClass);
     reader.onload = () => {
       if (token !== state.inputSeq) return;
-      state.activeReader = null;
       state.sourceBlocked = null;
       $('gcode-input').value = String(reader.result ?? '');
       $('file-meta').textContent = `${file.name} (${Math.round(file.size / 1024)} KB)`;
@@ -370,7 +359,6 @@ function initLinter() {
     };
     reader.onerror = () => {
       if (token !== state.inputSeq) return;
-      state.activeReader = null;
       const failed = {
         title: 'FILE READ FAILED — Could Not Open File',
         sub: `Unable to read "${file.name}". Check file permissions and try again.`,
@@ -507,7 +495,12 @@ function renderTemplatePreview() {
   $('tpl-dims').textContent = `${drawing.width.toFixed(2)} × ${drawing.height.toFixed(2)} ${suffix} · ${drawing.entities.length} entities`;
 
   clear(preview);
-  preview.appendChild(renderDrawingSvgElement(drawing, LAYER_COLORS));
+  preview.appendChild(
+    el('img', {
+      src: `data:image/svg+xml,${encodeURIComponent(toSvg(drawing))}`,
+      alt: drawing.title,
+    }),
+  );
 
   clear(cutWrap);
   const tbody = el('tbody');
@@ -585,14 +578,8 @@ function initTemplates() {
   setUnits('inch');
 }
 
-export function initApp() {
-  initTheme();
-  initTabs();
-  initGadgetsDrawer();
-  initLinter();
-  initTemplates();
-}
-
-if (typeof document !== 'undefined' && document.getElementById('machine-select')) {
-  initApp();
-}
+initTheme();
+initTabs();
+initGadgetsDrawer();
+initLinter();
+initTemplates();

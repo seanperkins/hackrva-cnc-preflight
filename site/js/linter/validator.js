@@ -14,7 +14,7 @@ export function validateGcode(source, options = {}) {
     rapidRateMmMin: machine.maxRapidMmMin,
   });
 
-  const units = parsed.detectedUnits ?? machine.defaultUnits;
+  const units = parsed.detectedUnits;
   const zZero = options.zZero === 'spoilboard' ? 'spoilboard' : 'top';
   const thicknessMm = typeof options.thicknessMm === 'number' && options.thicknessMm > 0
     ? options.thicknessMm
@@ -33,7 +33,7 @@ export function validateGcode(source, options = {}) {
 
   const issues = [];
 
-  for (const err of parsed.parseErrors ?? []) {
+  for (const err of parsed.parseErrors) {
     addIssue(issues, {
       id: 'parse-error',
       severity: 'error',
@@ -136,7 +136,7 @@ export function validateGcode(source, options = {}) {
     const dy = move.to.y - move.from.y;
     const dz = move.to.z - move.from.z;
     const xyLen = Math.hypot(dx, dy);
-    const minZ = move.minZ ?? Math.min(move.from.z, move.to.z);
+    const minZ = move.minZ;
 
     if (move.type === 'G0') {
       if (xyLen > TOL_MM && minZ < stockTopMm - TOL_MM) {
@@ -275,7 +275,7 @@ export function validateGcode(source, options = {}) {
       errors,
       warnings,
       noMotion,
-      passed: errors === 0 && !noMotion,
+      passed: errors === 0,
     },
   };
 }

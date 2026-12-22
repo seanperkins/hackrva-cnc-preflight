@@ -95,7 +95,6 @@ export function resolveMachine(machineId, overrides = {}) {
 
   return {
     ...base,
-    variant: variantKey ?? null,
     travelMm: baseTravel,
     rpmMin: finiteOr(overrides.rpmMin, base.rpmMin),
     rpmMax: finiteOr(overrides.rpmMax, base.rpmMax),

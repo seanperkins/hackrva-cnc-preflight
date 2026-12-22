@@ -99,12 +99,10 @@ function installFakeDom() {
       this.result = null;
       this.onload = null;
       this.onerror = null;
-      this.aborted = false;
       this.file = null;
       readers.push(this);
     }
     readAsText(file) { this.file = file; }
-    abort() { this.aborted = true; }
     complete(text) {
       this.result = text;
       this.onload?.();
@@ -130,18 +128,17 @@ function installFakeDom() {
     body: new FakeElement('body'),
     getElementById: (id) => byId.get(id) ?? null,
     createElement: (tag) => new FakeElement(tag),
-    createElementNS: (_ns, tag) => new FakeElement(tag),
     createTextNode: (text) => ({ nodeType: 3, textContent: text }),
   };
 
   return { byId, readers };
 }
 
-test('app regressions [EXE-1, EXE-2, EXE-3, EXE-6] via real initApp handlers', async () => {
+test('app handlers keep verdict, file reads, templates, and setup checks fail-closed', async () => {
   const { byId, readers } = installFakeDom();
   await import(`../site/js/app.js?t=${Date.now()}`);
 
-  // EXE-1: startup sample passes, editing/pasting invalidates stale PASS verdict immediately
+  // Startup sample passes, editing/pasting invalidates stale PASS verdict immediately
   assert.match(byId.get('verdict-title').textContent, /PASS/);
   assert.notEqual(byId.get('stat-moves').textContent, '0');
   byId.get('gcode-input').value = 'G20 G90\nG0 Z-1';
@@ -150,12 +147,12 @@ test('app regressions [EXE-1, EXE-2, EXE-3, EXE-6] via real initApp handlers', a
   assert.equal(byId.get('stat-moves').textContent, '0');
   assert.equal(byId.get('issues-list').children.length, 0);
 
-  // EXE-2: running on comments / % only shows NO MOVES verdict, not PASS
+  // Running on comments / % only shows NO MOVES verdict, not PASS
   byId.get('gcode-input').value = '%\n(only a comment)\n%';
   byId.get('btn-run-lint').dispatch('click');
   assert.match(byId.get('verdict-title').textContent, /NO MOVES/);
 
-  // EXE-1/EXE-3 follow-up: pending file immediately clears prior verdict/textarea/stats
+  // Pending file immediately clears prior verdict/textarea/stats
   const fileInput = byId.get('gcode-file');
   fileInput.files = [{ name: 'A.nc', size: 100 }];
   fileInput.dispatch('change');
@@ -168,13 +165,12 @@ test('app regressions [EXE-1, EXE-2, EXE-3, EXE-6] via real initApp handlers', a
   fileInput.files = [{ name: 'B.nc', size: 200 }];
   fileInput.dispatch('change');
   const [readerA, readerB] = readers.slice(-2);
-  assert.equal(readerA.aborted, true);
   readerB.complete('G20 G90\nM3 S16000\nG0 Z0.25\nG1 X1 F30\nM5\nM30');
   readerA.complete('STALE A CONTENT');
   assert.match(byId.get('file-meta').textContent, /^B\.nc/);
   assert.ok(!byId.get('gcode-input').value.includes('STALE A'));
 
-  // EXE-3: Clear while file C is in flight ignores C completion
+  // Clear while file C is in flight ignores C completion
   fileInput.files = [{ name: 'C.nc', size: 300 }];
   fileInput.dispatch('change');
   const readerC = readers[readers.length - 1];
@@ -183,7 +179,7 @@ test('app regressions [EXE-1, EXE-2, EXE-3, EXE-6] via real initApp handlers', a
   assert.equal(byId.get('gcode-input').value, '');
   assert.equal(byId.get('file-meta').textContent, 'No file loaded');
 
-  // EXE-3: FileReader error clears source and stays failed when Run is clicked
+  // FileReader error clears source and stays failed when Run is clicked
   byId.get('btn-sample-clean').dispatch('click');
   assert.match(byId.get('verdict-title').textContent, /PASS/);
   fileInput.files = [{ name: 'BROKEN.nc', size: 400 }];
@@ -197,7 +193,7 @@ test('app regressions [EXE-1, EXE-2, EXE-3, EXE-6] via real initApp handlers', a
   assert.match(byId.get('verdict-title').textContent, /FILE READ FAILED/);
   assert.equal(byId.get('stat-moves').textContent, '0');
 
-  // EXE-6: Router Bit Tray 1e9 count shows recoverable error and disables exports
+  // Router Bit Tray 1e9 count shows recoverable error and disables exports
   const chips = byId.get('template-picker').children;
   const trayChip = chips.find((c) => c.textContent.includes('Router Bit'));
   assert.ok(trayChip);
@@ -216,8 +212,12 @@ test('app regressions [EXE-1, EXE-2, EXE-3, EXE-6] via real initApp handlers', a
   assert.equal(byId.get('btn-dl-dxf').disabled, false);
   assert.equal(byId.get('btn-dl-svg').disabled, false);
   assert.equal(byId.get('btn-copy-cutlist').disabled, false);
+  const previewImg = byId.get('svg-preview').children[0];
+  assert.equal(previewImg?.tagName, 'IMG');
+  assert.match(previewImg.getAttribute('src') ?? '', /^data:image\/svg\+xml,/);
+  assert.ok(previewImg.getAttribute('alt'));
 
-  // PENTEST-3: blank stock thickness / rpm-min fails closed with INVALID SETUP
+  // Blank stock thickness / rpm-min fails closed with INVALID SETUP
   byId.get('gcode-input').value = 'G20 G90\nS16000 M3\nG0 Z0.25\nG1 X1 F30\nM5\nM30';
   byId.get('gcode-input').dispatch('input');
   byId.get('stock-thickness').value = '';
@@ -229,7 +229,7 @@ test('app regressions [EXE-1, EXE-2, EXE-3, EXE-6] via real initApp handlers', a
   assert.match(byId.get('verdict-title').textContent, /INVALID SETUP/);
   byId.get('rpm-min').value = '6000';
 
-  // PENTEST-5 / EXE-1/EXE-3 follow-up: >10 MB upload clears source and stays rejected on Run
+  // >10 MB upload clears source and stays rejected on Run
   byId.get('btn-sample-clean').dispatch('click');
   assert.match(byId.get('verdict-title').textContent, /PASS/);
   const readersBefore = readers.length;
@@ -242,7 +242,7 @@ test('app regressions [EXE-1, EXE-2, EXE-3, EXE-6] via real initApp handlers', a
   assert.match(byId.get('verdict-title').textContent, /FILE TOO LARGE/);
   assert.equal(byId.get('stat-moves').textContent, '0');
 
-  // PENTEST-4: el() ignores non-function on* attributes
+  // el() ignores non-function on* attributes
   const { el } = await import('../site/js/dom.js');
   const safeDiv = el('div', { onclick: 'alert(1)', className: 'ok' });
   assert.equal(safeDiv.getAttribute('onclick'), null);

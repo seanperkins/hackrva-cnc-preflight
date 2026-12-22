@@ -634,10 +634,11 @@ textarea {
   overflow: auto;
 }
 
-.svg-preview svg {
+.svg-preview img {
   width: 100%;
   height: auto;
   max-height: 480px;
+  object-fit: contain;
 }
 
 .tpl-error {

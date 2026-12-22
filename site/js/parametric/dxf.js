@@ -20,7 +20,6 @@ export const LAYER_COLORS = Object.freeze({
 });
 
 const SAFE_LAYER_RE = /^[A-Za-z0-9_-]{1,31}$/;
-const SAFE_HEX_RE = /^#[0-9a-fA-F]{3,8}$/;
 
 function sanitizeLayerName(name) {
   const value = String(name || 'CUT_OUTSIDE');
@@ -33,8 +32,7 @@ function sanitizeLayerName(name) {
 function layerMeta(name) {
   const safeName = sanitizeLayerName(name);
   const preset = LAYER_COLORS[safeName] ?? { aci: 7, hex: '#38bdf8' };
-  const hex = SAFE_HEX_RE.test(preset.hex) ? preset.hex : '#38bdf8';
-  return { name: safeName, aci: preset.aci ?? 7, hex };
+  return { name: safeName, aci: preset.aci, hex: preset.hex };
 }
 
 function computeDrawingBounds(drawing) {
@@ -125,7 +123,7 @@ export function toDxfR12(drawing) {
     push(0, 'LAYER');
     push(2, layer.name);
     push(70, 0);
-    push(62, layer.aci ?? 7);
+    push(62, layer.aci);
     push(6, 'CONTINUOUS');
   }
   push(0, 'ENDTAB');

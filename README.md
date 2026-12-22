@@ -7,7 +7,7 @@ Zero-install, 100% client-side web tool for **HackRVA** (Richmond, VA) members �
 1. **G-Code Pre-Flight Safety Linter + 2D/Z-Profile Viewer** (`site/js/linter/`)
    - Built-in profiles (with editable overrides) for **Avid CNC PRO6096 (Mach4)** and **X-Carve 750/1000 mm (GRBL)**.
    - Modal parser supporting comments `(...)` / `;`, `N...` line numbers, `G20`/`G21`, `G90`/`G91`, `G90.1`/`G91.1`, `G54`–`G59`, `G0`–`G3` (`I`/`J`/`R` arc validation), `F`, `S`, `M3`/`M4`/`M5`, `T`/`M6`, `M2`/`M30`.
-   - 13 shop-floor safety checks with 1-based line numbers, fix guidance, and click-to-highlight XY/Z visualization.
+   - Shop-floor safety checks with 1-based line numbers, fix guidance, and click-to-highlight XY/Z visualization.
    - 2 built-in samples: a clean Avid sign job and an intentionally flawed "Shop Horror Show".
 2. **Parametric DXF R12 + SVG Shop Jig & Furniture Generator** (`site/js/parametric/`)
    - Valid DXF R12 (`AC1009`) + 1:1 SVG exports with explicit layers (`CUT_OUTSIDE`, `CUT_INSIDE`, `POCKET`, `DRILL`), unit headers (`$INSUNITS`), and cut lists.

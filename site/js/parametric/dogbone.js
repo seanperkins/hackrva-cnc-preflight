@@ -90,7 +90,7 @@ export function applyDogbones(points, bitDiameter) {
     const next = points[(i + 1) % n];
     const relief = computeDogboneCorner(prev, curr, next, bitDiameter, orientation);
     if (relief) {
-      reliefs.push({ index: i, ...relief });
+      reliefs.push(relief);
       for (const pt of relief.arcPoints) out.push(pt);
     } else {
       out.push([curr[0], curr[1]]);

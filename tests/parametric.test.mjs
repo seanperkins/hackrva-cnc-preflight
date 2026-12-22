@@ -32,7 +32,7 @@ function assertValidSvg(svgText) {
   assert.ok(!svgText.includes('Infinity'), 'SVG contains Infinity');
 }
 
-test('regression [deslop #1]: dogbone arc sweeps into solid and reaches corner across all 4 rotations', () => {
+test('dogbone arc sweeps into solid and reaches corner across all 4 rotations', () => {
   const bitD = 0.25;
   const r = bitD / 2;
   const rot = ([x, y], k) => {
@@ -72,7 +72,7 @@ test('regression [deslop #1]: dogbone arc sweeps into solid and reaches corner a
   }
 });
 
-test('regression [chaos #7]: bench dog grid rejects margins smaller than hole radius', () => {
+test('bench dog grid rejects margins smaller than hole radius', () => {
   const grid = TEMPLATES.find((t) => t.id === 'bench-dog-grid');
   assert.throws(
     () => grid.generate({ boardWidth: 100, boardHeight: 100, margin: 2, pitch: 48, holeDiameter: 20 }, 'mm'),
@@ -139,7 +139,7 @@ test('dogbone box supports 5-panel open top and 6-panel closed lid with reliefs'
   assert.ok(reliefRow && reliefRow.qty > 0, 'expected dogbone reliefs on box panels');
 });
 
-test('regression [EXE-6]: parametric generators reject unbounded counts/dimensions before allocating', () => {
+test('parametric generators reject unbounded counts/dimensions before allocating', () => {
   const tray = TEMPLATES.find((t) => t.id === 'router-bit-tray');
   assert.throws(
     () => tray.generate({ halfCount: 1e9, quarterCount: 0, eighthCount: 0, er20Count: 0, clearance: 0.02, margin: 0.75 }, 'inch'),
@@ -171,7 +171,7 @@ test('regression [EXE-6]: parametric generators reject unbounded counts/dimensio
   );
 });
 
-test('regression [EXE-6 follow-up]: cross-lap divider rejects overlapping slots and reliefs', () => {
+test('cross-lap divider rejects overlapping slots and reliefs', () => {
   const divider = TEMPLATES.find((t) => t.id === 'cross-lap-divider');
   assert.throws(
     () => divider.generate({ panelWidth: 18, panelHeight: 14, slotCount: 24, thickness: 0.75, clearance: 0.015, bitDiameter: 0.25 }, 'inch'),
@@ -183,7 +183,7 @@ test('regression [EXE-6 follow-up]: cross-lap divider rejects overlapping slots 
   );
 });
 
-test('regression [PENTEST-4]: toDxfR12 rejects CR/LF and invalid DXF layer names', () => {
+test('toDxfR12 rejects CR/LF and invalid DXF layer names', () => {
   assert.throws(() => {
     toDxfR12({
       title: 'Injected',
