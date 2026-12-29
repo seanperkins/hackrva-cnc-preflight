@@ -255,6 +255,10 @@ test('app handlers keep verdict, file reads, templates, and setup checks fail-cl
   byId.get('btn-run-lint').dispatch('click');
   assert.match(byId.get('verdict-title').textContent, /INVALID SETUP/);
   byId.get('rpm-min').value = '6000';
+  byId.get('stock-thickness').value = '1e308';
+  byId.get('btn-run-lint').dispatch('click');
+  assert.match(byId.get('verdict-title').textContent, /INVALID SETUP/);
+  byId.get('stock-thickness').value = '0.75';
 
   // >10 MB upload clears source and stays rejected on Run
   byId.get('btn-sample-clean').dispatch('click');

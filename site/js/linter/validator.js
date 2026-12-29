@@ -8,28 +8,40 @@ function addIssue(issues, { id, severity, line, moveIndex = null, message, fix }
 }
 
 export function validateGcode(source, options = {}) {
-  const machine = resolveMachine(options.machineId, options.machineOverrides);
+  const opts = options && typeof options === 'object' ? options : {};
+  const machine = resolveMachine(opts.machineId, opts.machineOverrides);
   const parsed = parseGcode(source, {
-    defaultUnits: options.defaultUnits ?? machine.defaultUnits,
+    defaultUnits: opts.defaultUnits ?? machine.defaultUnits,
     rapidRateMmMin: machine.maxRapidMmMin,
   });
 
   const units = parsed.detectedUnits;
-  const zZero = options.zZero === 'spoilboard' ? 'spoilboard' : 'top';
-  const thicknessMm = typeof options.thicknessMm === 'number' && Number.isFinite(options.thicknessMm) && options.thicknessMm > 0
-    ? options.thicknessMm
+  const zZero = opts.zZero === 'spoilboard' ? 'spoilboard' : 'top';
+  let thicknessMm = typeof opts.thicknessMm === 'number' && Number.isFinite(opts.thicknessMm) && opts.thicknessMm > 0
+    ? opts.thicknessMm
     : 19.05; // 3/4" default plywood
-  const spoilboardAllowanceMm = typeof options.spoilboardAllowanceMm === 'number' && Number.isFinite(options.spoilboardAllowanceMm) && options.spoilboardAllowanceMm >= 0
-    ? options.spoilboardAllowanceMm
+  let spoilboardAllowanceMm = typeof opts.spoilboardAllowanceMm === 'number' && Number.isFinite(opts.spoilboardAllowanceMm) && opts.spoilboardAllowanceMm >= 0
+    ? opts.spoilboardAllowanceMm
     : machine.defaultSpoilboardAllowanceMm;
-  const safeZMm = typeof options.safeZMm === 'number' && Number.isFinite(options.safeZMm) && options.safeZMm >= 0
-    ? options.safeZMm
+  let safeZMm = typeof opts.safeZMm === 'number' && Number.isFinite(opts.safeZMm) && opts.safeZMm >= 0
+    ? opts.safeZMm
     : machine.defaultSafeZMm;
 
-  const stockTopMm = zZero === 'spoilboard' ? thicknessMm : 0;
-  const stockBottomMm = zZero === 'spoilboard' ? 0 : -thicknessMm;
-  const maxCutDepthLimitMm = stockBottomMm - spoilboardAllowanceMm;
-  const safeClearZMm = stockTopMm + safeZMm;
+  let stockTopMm = zZero === 'spoilboard' ? thicknessMm : 0;
+  let stockBottomMm = zZero === 'spoilboard' ? 0 : -thicknessMm;
+  let maxCutDepthLimitMm = stockBottomMm - spoilboardAllowanceMm;
+  let safeClearZMm = stockTopMm + safeZMm;
+  if (!Number.isFinite(maxCutDepthLimitMm)) {
+    thicknessMm = 19.05;
+    spoilboardAllowanceMm = machine.defaultSpoilboardAllowanceMm;
+    stockTopMm = zZero === 'spoilboard' ? thicknessMm : 0;
+    stockBottomMm = zZero === 'spoilboard' ? 0 : -thicknessMm;
+    maxCutDepthLimitMm = stockBottomMm - spoilboardAllowanceMm;
+  }
+  if (!Number.isFinite(safeClearZMm)) {
+    safeZMm = machine.defaultSafeZMm;
+    safeClearZMm = stockTopMm + safeZMm;
+  }
 
   const issues = [];
 
@@ -40,6 +52,16 @@ export function validateGcode(source, options = {}) {
       line: err.line,
       message: err.message,
       fix: 'Remove unsupported macros/comments/unmodeled cycles or rewrite as explicit G0/G1/G2/G3 moves.',
+    });
+  }
+
+  if (parsed.workOffsets.length > 1) {
+    addIssue(issues, {
+      id: 'parse-error',
+      severity: 'error',
+      line: 1,
+      message: `Program switches between multiple work coordinate offsets (${parsed.workOffsets.join(', ')}), which cannot be statically verified against a single Z-zero/stock frame.`,
+      fix: 'Export each work coordinate setup as a separate program.',
     });
   }
 

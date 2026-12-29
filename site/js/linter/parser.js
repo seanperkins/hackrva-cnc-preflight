@@ -18,6 +18,7 @@ const UNMODELED_CODES = new Set([
 ]);
 
 const NON_MODAL_AXIS_GCODES = new Set([10, 28, 30, 52, 53, 92]);
+const UNHANDLED_AXIS_LETTERS = new Set(['A', 'B', 'C', 'U', 'V', 'W', 'E']);
 
 export function stripCommentsWithErrors(rawLine) {
   let out = '';
@@ -336,8 +337,9 @@ function finalizeBounds(b) {
 }
 
 export function parseGcode(source, options = {}) {
-  const defaultUnits = options.defaultUnits === 'inch' ? 'inch' : 'mm';
-  const rapidRateMmMin = options.rapidRateMmMin > 0 ? options.rapidRateMmMin : DEFAULT_RAPID_MM_MIN;
+  const opts = options && typeof options === 'object' ? options : {};
+  const defaultUnits = opts.defaultUnits === 'inch' ? 'inch' : 'mm';
+  const rapidRateMmMin = opts.rapidRateMmMin > 0 ? opts.rapidRateMmMin : DEFAULT_RAPID_MM_MIN;
   const lines = String(source ?? '').split(/\r\n|\r|\n/);
 
   const state = {
@@ -570,6 +572,12 @@ export function parseGcode(source, options = {}) {
           });
         }
         arcUpdates[arcKey] = w.value;
+      } else if (UNHANDLED_AXIS_LETTERS.has(w.letter)) {
+        parseErrors.push({
+          line: lineNum,
+          reason: 'unmodeled-axis',
+          message: `Unhandled axis/word "${w.letter}${w.value}" cannot be statically verified on 3-axis CNC routers.`,
+        });
       }
     }
 
@@ -597,7 +605,7 @@ export function parseGcode(source, options = {}) {
       });
     }
 
-    if (shouldMove && state.motionMode) {
+    if (shouldMove && state.motionMode && !sawUnmodeledCode) {
       const from = { ...state.pos };
       const to = { ...state.pos };
       let coordOverflow = false;

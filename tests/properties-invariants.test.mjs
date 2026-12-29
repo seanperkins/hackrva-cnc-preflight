@@ -220,6 +220,23 @@ test('property: duplicate words, conflicting modals, missing motion mode, and nu
   assert.equal(oCodeRes.summary.passed, false);
   assert.ok(oCodeRes.parsed.parseErrors.some((e) => e.reason === 'subroutine'));
 
+  const cannedNoPosPoison = validateGcode('G21 G90\nM3 S16000\nG0 Z5\nG81 X10 Y10 Z-50 R1 F20\nM5\nM30', { machineId: 'avid-pro6096' });
+  assert.equal(cannedNoPosPoison.summary.passed, false);
+  assert.equal(cannedNoPosPoison.parsed.moves.length, 1);
+
+  for (const word of ['A90', 'B45', 'C10', 'U5', 'V5', 'W5']) {
+    const res = validateGcode(`G21 G90\nM3 S16000\nG0 Z5\nG1 X10 ${word} F300\nM5\nM30`, { machineId: 'avid-pro6096' });
+    assert.equal(res.summary.passed, false, `expected unmodeled-axis error for ${word}`);
+    assert.ok(res.parsed.parseErrors.some((e) => e.reason === 'unmodeled-axis'));
+  }
+  const standaloneE = validateGcode('G21 G90\nM3 S16000\nG0 Z5\nE10\nG1 X10 F300\nM5\nM30', { machineId: 'avid-pro6096' });
+  assert.equal(standaloneE.summary.passed, false);
+  assert.ok(standaloneE.parsed.parseErrors.some((e) => e.reason === 'unmodeled-axis'));
+
+  const multiOffset = validateGcode('G21 G90 G54\nM3 S16000\nG0 Z5\nG55\nG1 X10 F300\nM5\nM30', { machineId: 'avid-pro6096' });
+  assert.equal(multiOffset.summary.passed, false);
+  assert.ok(issueIds(multiOffset).has('parse-error'));
+
   for (const bareLine of [
     'X100 Y100 Z-50 F1000',
     'I5 J5',
@@ -459,6 +476,33 @@ test('property: safety validator catches spoilboard gouge, spindle-off cut, rapi
   const tcWarn = infOpts.issues.find((i) => i.id === 'unsafe-tool-change');
   assert.ok(tcWarn && !tcWarn.message.includes('Infinity'), `expected finite safe clearance in tool change warning, got: ${tcWarn?.message}`);
 
+  const sumOverflow = validateGcode('G21 G90\nM3 S16000\nG0 Z5\nG1 Z-100 F300\nM5\nM30', {
+    machineId: 'avid-pro6096',
+    thicknessMm: 1e308,
+    spoilboardAllowanceMm: 1e308,
+    safeZMm: 1e308,
+  });
+  assert.ok(issueIds(sumOverflow).has('spoilboard-gouge'));
+
+  for (const protoKey of ['constructor', '__proto__', 'toString', 'valueOf']) {
+    const res = validateGcode('G21 G90\nM3 S35000\nG0 Z5\nG1 Z-100 F5000\nG1 X99999 F5000\nM5\nM30', {
+      machineId: protoKey,
+    });
+    assert.equal(res.summary.passed, false, `prototype machineId "${protoKey}" bypassed checks`);
+    assert.ok(issueIds(res).has('spoilboard-gouge'));
+    assert.ok(issueIds(res).has('travel-exceeded'));
+
+    const varRes = validateGcode('G21 G90\nM3 S16000\nG0 Z5\nG1 X99999 F500\nM5\nM30', {
+      machineId: 'xcarve',
+      machineOverrides: { variant: protoKey },
+    });
+    assert.equal(varRes.summary.passed, false, `prototype variant "${protoKey}" bypassed travel-exceeded`);
+    assert.ok(issueIds(varRes).has('travel-exceeded'));
+  }
+
+  const nullOpts = validateGcode('G21 G90\nM3 S16000\nG0 Z5\nG1 Z-100 F300\nM5\nM30', null);
+  assert.ok(issueIds(nullOpts).has('spoilboard-gouge'));
+
   for (let i = 0; i < 60; i++) {
     const zZero = i % 2 === 0 ? 'top' : 'spoilboard';
     const thickness = 10 + rand() * 30;
@@ -624,10 +668,22 @@ test('property: all 5 parametric templates produce non-overlapping finite DXF/SV
 });
 
 test('property: DXF/SVG exporters escape hostile titles, reject invalid layers, and reject non-positive circle radii', () => {
-  for (const badR of [0, -5, Number.NaN, Infinity]) {
+  for (const badR of [0, -5, 0.0004, Number.NaN, Infinity]) {
     const drawing = { title: 'BadCircle', units: 'mm', entities: [{ type: 'circle', layer: 'DRILL', cx: 10, cy: 10, r: badR }] };
     assert.throws(() => toDxfR12(drawing));
     assert.throws(() => toSvg(drawing));
+  }
+  assert.throws(() => toSvg({ title: 'SubQuantumIn', units: 'inch', entities: [{ type: 'circle', layer: 'DRILL', cx: 1, cy: 1, r: 0.00004 }] }));
+  assert.throws(() => toDxfR12({ title: 'SubQuantumIn', units: 'inch', entities: [{ type: 'circle', layer: 'DRILL', cx: 1, cy: 1, r: 0.00004 }] }));
+
+  for (const protoLayer of ['constructor', '__proto__', 'toString', 'valueOf', 'hasOwnProperty']) {
+    const drawing = { title: 'ProtoLayer', units: 'mm', entities: [{ type: 'circle', layer: protoLayer, cx: 10, cy: 10, r: 5 }] };
+    const dxf = toDxfR12(drawing);
+    const svg = toSvg(drawing);
+    assertValidDxfStructure(dxf);
+    assertValidSvgStructure(svg);
+    assert.ok(!dxf.includes('undefined'), `DXF leaked undefined for layer ${protoLayer}`);
+    assert.ok(!svg.includes('undefined'), `SVG leaked undefined for layer ${protoLayer}`);
   }
 
   const hostileTitles = [
