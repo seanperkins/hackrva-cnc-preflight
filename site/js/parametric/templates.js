@@ -16,6 +16,12 @@ function assertBound(value, max, label) {
   }
 }
 
+function assertFiniteDimensions(width, height, label) {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || !(width > 0) || !(height > 0)) {
+    throw new Error(`${label} dimensions overflowed finite bounds. Reduce the size or spacing and try again.`);
+  }
+}
+
 function convert(valIn, units) {
   return units === 'inch' ? valIn : Number((valIn * INCH_TO_MM).toFixed(3));
 }
@@ -59,6 +65,9 @@ function fingerEdge(p0, p1, outward, thickness, fingerWidth, clearance, mode) {
   if (count % 2 === 0) count += 1;
   assertBound(count, PARAMETRIC_LIMITS.MAX_FINGERS_PER_EDGE, 'Fingers per box edge');
   const seg = len / count;
+  if (!Number.isFinite(seg) || clearance >= seg - 1e-6) {
+    throw new Error(`Fit clearance (${clearance.toFixed(3)}) must be smaller than finger segment width (${seg.toFixed(3)}) to prevent self-intersecting joints.`);
+  }
   const pts = [[p0[0], p0[1]]];
 
   for (let i = 0; i < count; i++) {
@@ -141,6 +150,7 @@ export const TEMPLATES = Object.freeze([
       if (boardW + 1e-9 < margin * 2 || boardH + 1e-9 < margin * 2) {
         throw new Error(`Board dimensions must be at least twice the edge margin (${fmt(margin * 2, units)}).`);
       }
+      assertFiniteDimensions(boardW, boardH, 'Bench dog board');
 
       const entities = [rectEntity(0, 0, boardW, boardH, 'CUT_OUTSIDE', 0)];
       const usableW = Math.max(0, boardW - margin * 2);
@@ -210,6 +220,12 @@ export const TEMPLATES = Object.freeze([
         { label: 'ER20 collet pocket', count: er20Count, dia: convert(1.02, units) + clearance, pitch: convert(1.65, units), layer: 'POCKET' },
       ].filter((r) => r.count > 0);
 
+      for (const row of rows) {
+        if (!Number.isFinite(row.dia) || (row.count > 1 && row.dia >= row.pitch - 1e-6)) {
+          throw new Error(`${row.label} diameter (${fmt(row.dia, units)}) overlaps adjacent holes at ${fmt(row.pitch, units)} pitch. Reduce hole clearance.`);
+        }
+      }
+
       const rowGap = convert(0.65, units);
       const maxRowSpan = rows.length
         ? Math.max(...rows.map((r) => (r.count - 1) * r.pitch + r.dia))
@@ -218,9 +234,7 @@ export const TEMPLATES = Object.freeze([
       const trayH = rows.length
         ? rows.reduce((sum, r) => sum + r.dia, 0) + (rows.length - 1) * rowGap + margin * 2
         : convert(4, units);
-      if (!Number.isFinite(trayW) || !Number.isFinite(trayH)) {
-        throw new Error('Tray dimensions overflowed numeric range; reduce tray border or hole clearance.');
-      }
+      assertFiniteDimensions(trayW, trayH, 'Router bit tray');
 
       const entities = [rectEntity(0, 0, trayW, trayH, 'CUT_OUTSIDE', convert(0.25, units))];
       const cutList = [
@@ -307,6 +321,7 @@ export const TEMPLATES = Object.freeze([
         qty * wid + (qty - 1) * gap,
         qty * camR * 2.4 + (qty - 1) * gap,
       );
+      assertFiniteDimensions(totalW, totalH, 'Hold-down clamps');
 
       return {
         id: this.id,
@@ -346,6 +361,9 @@ export const TEMPLATES = Object.freeze([
       const bitD = num(values.bitDiameter, convert(0.25, units), 0.01);
       const includeLid = Number(values.includeLid ?? 1) >= 1;
       const gap = Math.max(bitD * 2.5, convert(0.6, units));
+      if (T * 2 >= Math.min(W, D, H) - 1e-6) {
+        throw new Error(`Material thickness (${fmt(T, units)}) is too thick for box dimensions; 2 × thickness must be less than the smallest box dimension.`);
+      }
 
       const topMode = includeLid ? 'slots' : 'flat';
       const panelDefs = [
@@ -395,12 +413,15 @@ export const TEMPLATES = Object.freeze([
         maxW = Math.max(maxW, colX);
       });
 
+      const totalHeight = rowY + rowMaxH + T * 2;
+      assertFiniteDimensions(maxW, totalHeight, 'Dogbone finger box');
+
       return {
         id: this.id,
         title: this.name,
         units,
         width: maxW,
-        height: rowY + rowMaxH + T * 2,
+        height: totalHeight,
         entities,
         cutList: [
           ...cutList,
@@ -473,12 +494,15 @@ export const TEMPLATES = Object.freeze([
         { type: 'polyline', layer: 'CUT_OUTSIDE', closed: true, points: translatePoly(panelB.points, 0, H + gap) },
       ];
 
+      const totalHeight = H * 2 + gap;
+      assertFiniteDimensions(W, totalHeight, 'Cross-lap divider');
+
       return {
         id: this.id,
         title: this.name,
         units,
         width: W,
-        height: H * 2 + gap,
+        height: totalHeight,
         entities,
         cutList: [
           { item: 'Top-Slotted Panel', qty: 1, dims: `${fmt(W, units)} × ${fmt(H, units)}`, layer: 'CUT_OUTSIDE', notes: `${slots} slot(s), ${panelA.reliefs.length} dogbones` },

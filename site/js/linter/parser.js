@@ -1,6 +1,6 @@
 import { toMm } from './machines.js';
 
-const WORD_RE = /([A-Za-z])\s*([+-]?(?:\d+\.?\d*|\.\d+))/g;
+const WORD_RE = /([A-Za-z])\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/g;
 const LINE_NUM_RE = /^N\d+\s*/i;
 const DEFAULT_RAPID_MM_MIN = 10000;
 
@@ -32,6 +32,9 @@ export function stripCommentsWithErrors(rawLine) {
       continue;
     }
     if (ch === ')') {
+      if (!inParen && !error) {
+        error = { reason: 'unmatched-paren', message: 'Unmatched ")" outside inline comment.' };
+      }
       inParen = false;
       continue;
     }
@@ -47,21 +50,32 @@ function parseWords(text) {
   const cleaned = text.replace(LINE_NUM_RE, '');
   const words = [];
   const unknownTokens = [];
+  const overflowTokens = [];
+  const scientificTokens = [];
   WORD_RE.lastIndex = 0;
   let cursor = 0;
   let match;
   while ((match = WORD_RE.exec(cleaned)) !== null) {
     const gap = cleaned.slice(cursor, match.index).trim();
     if (gap) unknownTokens.push(gap);
-    words.push({
-      letter: match[1].toUpperCase(),
-      value: Number(match[2]),
-    });
+    if (/[eE]/.test(match[2])) {
+      scientificTokens.push(`${match[1].toUpperCase()}${match[2]}`);
+    } else {
+      const value = Number(match[2]);
+      if (!Number.isFinite(value)) {
+        overflowTokens.push(`${match[1].toUpperCase()}${match[2].slice(0, 16)}…`);
+      } else {
+        words.push({
+          letter: match[1].toUpperCase(),
+          value,
+        });
+      }
+    }
     cursor = WORD_RE.lastIndex;
   }
   const trailing = cleaned.slice(cursor).trim();
   if (trailing) unknownTokens.push(trailing);
-  return { words, unknownTokens };
+  return { words, unknownTokens, overflowTokens, scientificTokens };
 }
 
 function dist3D(a, b) {
@@ -101,6 +115,18 @@ function buildArc({ from, to, plane, arcOffsetsMm, rMm, clockwise, arcDistanceMo
     };
   }
 
+  if (hasR && hasOffsets) {
+    return {
+      error: {
+        line,
+        reason: 'conflicting-params',
+        message: `Arc move (G2/G3 in ${plane} plane) cannot specify both R radius and ${spec.label} center offsets.`,
+      },
+      points: [[from.x, from.y, from.z], [to.x, to.y, to.z]],
+      lengthMm: dist3D(from, to),
+    };
+  }
+
   const fu = from[spec.u];
   const fv = from[spec.v];
   const fw = from[spec.w];
@@ -118,6 +144,18 @@ function buildArc({ from, to, plane, arcOffsetsMm, rMm, clockwise, arcDistanceMo
     const dv = tv - fv;
     const chord = Math.hypot(du, dv);
     const absR = Math.abs(rMm);
+
+    if (absR < 1e-6) {
+      return {
+        error: {
+          line,
+          reason: 'zero-radius',
+          message: `Arc R radius must be non-zero in ${plane} plane.`,
+        },
+        points: [[from.x, from.y, from.z], [to.x, to.y, to.z]],
+        lengthMm: dist3D(from, to),
+      };
+    }
 
     if (chord < 1e-6) {
       return {
@@ -274,6 +312,7 @@ function emptyBounds() {
 }
 
 function expandBounds(bounds, x, y, z) {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
   if (x < bounds.minX) bounds.minX = x;
   if (x > bounds.maxX) bounds.maxX = x;
   if (y < bounds.minY) bounds.minY = y;
@@ -283,7 +322,13 @@ function expandBounds(bounds, x, y, z) {
 }
 
 function finalizeBounds(b) {
-  if (!Number.isFinite(b.minX)) return null;
+  if (
+    !Number.isFinite(b.minX) || !Number.isFinite(b.maxX) ||
+    !Number.isFinite(b.minY) || !Number.isFinite(b.maxY) ||
+    !Number.isFinite(b.minZ) || !Number.isFinite(b.maxZ)
+  ) {
+    return null;
+  }
   return b;
 }
 
@@ -339,12 +384,26 @@ export function parseGcode(source, options = {}) {
       continue;
     }
 
-    const { words, unknownTokens } = parseWords(stripped);
+    const { words, unknownTokens, overflowTokens, scientificTokens } = parseWords(stripped);
     if (unknownTokens.length > 0) {
       parseErrors.push({
         line: lineNum,
         reason: 'unknown-token',
         message: `Unrecognized G-code token(s): ${unknownTokens.join(' ')}.`,
+      });
+    }
+    if (scientificTokens.length > 0) {
+      parseErrors.push({
+        line: lineNum,
+        reason: 'scientific-notation',
+        message: `Scientific notation is not supported by CNC controllers: ${scientificTokens.join(' ')}.`,
+      });
+    }
+    if (overflowTokens.length > 0) {
+      parseErrors.push({
+        line: lineNum,
+        reason: 'numeric-overflow',
+        message: `Numeric value out of finite range: ${overflowTokens.join(' ')}.`,
       });
     }
     if (!words.length) continue;
@@ -353,20 +412,57 @@ export function parseGcode(source, options = {}) {
     let arcUpdates = {};
     let sawToolChange = false;
     let sawToolNumber = null;
+    let sawUnmodeledCode = false;
+    let sawFeedWord = false;
+    let sawSpeedWord = false;
+    let blockUnitsCode = null;
+    let blockDistanceCode = null;
+    let blockArcDistanceCode = null;
+    let blockPlaneCode = null;
+    let blockMotionCode = null;
+    let blockSpindleCode = null;
+    let sawSpindleOnInBlock = false;
+    let sawSpindleOffInBlock = false;
 
-    // Resolve block units and S spindle speed before dimensional/spindle events
-    // so word order within a block cannot hide errors or alter feed scaling.
+    const recordModalGroup = (prev, code, groupName) => {
+      if (prev && prev !== code) {
+        parseErrors.push({
+          line: lineNum,
+          reason: 'conflicting-modal',
+          message: `Conflicting ${groupName} commands (${prev} and ${code}) in the same block.`,
+        });
+      }
+      return code;
+    };
+
+    // Resolve block units, S spindle speed, and spindle M3/M4/M5 before
+    // dimensional/spindle events so word order within a block cannot hide errors.
     for (const w of words) {
       if (w.letter === 'G') {
         const code = normalizeCode('G', w.value);
-        if (code === 'G20') {
-          state.units = 'inch';
-          hasUnits = true;
-        } else if (code === 'G21') {
-          state.units = 'mm';
+        if (code === 'G20' || code === 'G21') {
+          blockUnitsCode = recordModalGroup(blockUnitsCode, code, 'units');
+          state.units = code === 'G20' ? 'inch' : 'mm';
           hasUnits = true;
         }
+      } else if (w.letter === 'M') {
+        const code = normalizeCode('M', w.value);
+        if (code === 'M3' || code === 'M4') {
+          blockSpindleCode = recordModalGroup(blockSpindleCode, code, 'spindle');
+          sawSpindleOnInBlock = true;
+        } else if (code === 'M5') {
+          blockSpindleCode = recordModalGroup(blockSpindleCode, code, 'spindle');
+          sawSpindleOffInBlock = true;
+        }
       } else if (w.letter === 'S') {
+        if (sawSpeedWord) {
+          parseErrors.push({
+            line: lineNum,
+            reason: 'duplicate-word',
+            message: 'Duplicate "S" spindle speed word in the same block.',
+          });
+        }
+        sawSpeedWord = true;
         state.rpm = w.value;
       } else if (w.letter === 'O') {
         parseErrors.push({
@@ -377,42 +473,39 @@ export function parseGcode(source, options = {}) {
       }
     }
     const activeUnits = state.units ?? defaultUnits;
-    let sawSpindleOn = false;
 
     for (const w of words) {
       if (w.letter === 'G') {
         const code = normalizeCode('G', w.value);
         codes.push({ line: lineNum, code });
         if (UNMODELED_CODES.has(code)) {
+          sawUnmodeledCode = true;
           parseErrors.push({
             line: lineNum,
             reason: 'unmodeled-code',
             message: `${code} is not statically simulated (canned cycle or macro call) — verify manually or expand to G0/G1 moves.`,
           });
         }
-        if (code === 'G90') {
-          state.distanceMode = 'absolute';
-        } else if (code === 'G91') {
-          state.distanceMode = 'incremental';
-        } else if (code === 'G90.1') {
-          state.arcDistanceMode = 'absolute';
-        } else if (code === 'G91.1') {
-          state.arcDistanceMode = 'incremental';
-        } else if (code === 'G17') {
-          state.plane = 'XY';
-        } else if (code === 'G18') {
-          state.plane = 'XZ';
-        } else if (code === 'G19') {
-          state.plane = 'YZ';
+        if (code === 'G90' || code === 'G91') {
+          blockDistanceCode = recordModalGroup(blockDistanceCode, code, 'distance mode');
+          state.distanceMode = code === 'G90' ? 'absolute' : 'incremental';
+        } else if (code === 'G90.1' || code === 'G91.1') {
+          blockArcDistanceCode = recordModalGroup(blockArcDistanceCode, code, 'arc distance mode');
+          state.arcDistanceMode = code === 'G90.1' ? 'absolute' : 'incremental';
+        } else if (code === 'G17' || code === 'G18' || code === 'G19') {
+          blockPlaneCode = recordModalGroup(blockPlaneCode, code, 'plane');
+          state.plane = code === 'G17' ? 'XY' : code === 'G18' ? 'XZ' : 'YZ';
         } else if (w.value >= 54 && w.value <= 59.9) {
           workOffsets.add(code);
         } else if (code === 'G0' || code === 'G1' || code === 'G2' || code === 'G3') {
+          blockMotionCode = recordModalGroup(blockMotionCode, code, 'motion mode');
           state.motionMode = code;
         }
       } else if (w.letter === 'M') {
         const code = normalizeCode('M', w.value);
         codes.push({ line: lineNum, code });
         if (UNMODELED_CODES.has(code)) {
+          sawUnmodeledCode = true;
           parseErrors.push({
             line: lineNum,
             reason: 'unmodeled-code',
@@ -421,7 +514,6 @@ export function parseGcode(source, options = {}) {
         }
         if (code === 'M3' || code === 'M4') {
           state.spindleOn = true;
-          sawSpindleOn = true;
           spindleEvents.push({ line: lineNum, code, rpm: state.rpm, on: true });
         } else if (code === 'M5') {
           state.spindleOn = false;
@@ -432,9 +524,26 @@ export function parseGcode(source, options = {}) {
           programEndLines.push({ line: lineNum, code });
         }
       } else if (w.letter === 'F') {
-        state.feedMmMin = toMm(w.value, activeUnits);
+        if (sawFeedWord) {
+          parseErrors.push({
+            line: lineNum,
+            reason: 'duplicate-word',
+            message: 'Duplicate "F" feedrate word in the same block.',
+          });
+        }
+        sawFeedWord = true;
+        const nextFeed = toMm(w.value, activeUnits);
+        if (!Number.isFinite(nextFeed)) {
+          parseErrors.push({
+            line: lineNum,
+            reason: 'numeric-overflow',
+            message: `Feedrate F${w.value} overflows finite numeric range.`,
+          });
+        } else {
+          state.feedMmMin = nextFeed;
+        }
       } else if (w.letter === 'S') {
-        if (state.spindleOn && !sawSpindleOn) {
+        if (state.spindleOn && !sawSpindleOnInBlock && !sawSpindleOffInBlock) {
           spindleEvents.push({ line: lineNum, code: 'S', rpm: state.rpm, on: true });
         }
       } else if (w.letter === 'T') {
@@ -451,7 +560,15 @@ export function parseGcode(source, options = {}) {
         }
         axisUpdates[axisKey] = w.value;
       } else if (w.letter === 'I' || w.letter === 'J' || w.letter === 'K' || w.letter === 'R') {
-        arcUpdates[w.letter.toLowerCase()] = w.value;
+        const arcKey = w.letter.toLowerCase();
+        if (arcKey in arcUpdates) {
+          parseErrors.push({
+            line: lineNum,
+            reason: 'duplicate-word',
+            message: `Duplicate arc parameter "${w.letter}" in the same block.`,
+          });
+        }
+        arcUpdates[arcKey] = w.value;
       }
     }
 
@@ -471,16 +588,37 @@ export function parseGcode(source, options = {}) {
     const isModalArc = (state.motionMode === 'G2' || state.motionMode === 'G3') && hasArcParam;
     const shouldMove = hasAxis || isModalArc;
 
+    if (shouldMove && !state.motionMode && !sawUnmodeledCode) {
+      parseErrors.push({
+        line: lineNum,
+        reason: 'missing-motion-mode',
+        message: 'Axis coordinates specified without an active motion mode (G0/G1/G2/G3).',
+      });
+    }
+
     if (shouldMove && state.motionMode) {
       const from = { ...state.pos };
       const to = { ...state.pos };
+      let coordOverflow = false;
 
       for (const axis of ['x', 'y', 'z']) {
         if (axis in axisUpdates) {
           const valMm = toMm(axisUpdates[axis], activeUnits);
-          to[axis] = state.distanceMode === 'incremental' ? from[axis] + valMm : valMm;
+          const target = state.distanceMode === 'incremental' ? from[axis] + valMm : valMm;
+          if (!Number.isFinite(valMm) || !Number.isFinite(target)) {
+            coordOverflow = true;
+            parseErrors.push({
+              line: lineNum,
+              reason: 'numeric-overflow',
+              message: `Axis ${axis.toUpperCase()} coordinate overflows finite numeric range.`,
+            });
+          } else {
+            to[axis] = target;
+          }
         }
       }
+
+      if (coordOverflow) continue;
 
       const type = state.motionMode;
       let points = [[from.x, from.y, from.z], [to.x, to.y, to.z]];
@@ -496,12 +634,26 @@ export function parseGcode(source, options = {}) {
           j: 'j' in arcUpdates ? toMm(arcUpdates.j, activeUnits) : null,
           k: 'k' in arcUpdates ? toMm(arcUpdates.k, activeUnits) : null,
         };
+        const rMm = 'r' in arcUpdates ? toMm(arcUpdates.r, activeUnits) : null;
+        if (
+          (arcOffsetsMm.i !== null && !Number.isFinite(arcOffsetsMm.i)) ||
+          (arcOffsetsMm.j !== null && !Number.isFinite(arcOffsetsMm.j)) ||
+          (arcOffsetsMm.k !== null && !Number.isFinite(arcOffsetsMm.k)) ||
+          (rMm !== null && !Number.isFinite(rMm))
+        ) {
+          parseErrors.push({
+            line: lineNum,
+            reason: 'numeric-overflow',
+            message: 'Arc parameter overflows finite numeric range.',
+          });
+          continue;
+        }
         const arc = buildArc({
           from,
           to,
           plane: state.plane,
           arcOffsetsMm,
-          rMm: 'r' in arcUpdates ? toMm(arcUpdates.r, activeUnits) : null,
+          rMm,
           clockwise: type === 'G2',
           arcDistanceMode: state.arcDistanceMode,
           units: activeUnits,
@@ -514,6 +666,15 @@ export function parseGcode(source, options = {}) {
         if (arc.error) {
           arcErrors.push({ ...arc.error, moveIndex: moves.length });
         }
+      }
+
+      if (!Number.isFinite(lengthMm) || !Number.isFinite(maxDownwardRatio)) {
+        parseErrors.push({
+          line: lineNum,
+          reason: 'numeric-overflow',
+          message: 'Move distance overflows finite numeric range.',
+        });
+        continue;
       }
 
       let moveMinZ = Math.min(from.z, to.z);
@@ -541,12 +702,32 @@ export function parseGcode(source, options = {}) {
       hasMoved = true;
 
       if (type === 'G0') {
-        rapidDistanceMm += lengthMm;
-        estimatedMinutes += lengthMm / rapidRateMmMin;
+        const nextRapid = rapidDistanceMm + lengthMm;
+        const nextEst = estimatedMinutes + lengthMm / rapidRateMmMin;
+        if (!Number.isFinite(nextRapid) || !Number.isFinite(nextEst)) {
+          parseErrors.push({
+            line: lineNum,
+            reason: 'numeric-overflow',
+            message: 'Cumulative rapid distance overflows finite numeric range.',
+          });
+        } else {
+          rapidDistanceMm = nextRapid;
+          estimatedMinutes = nextEst;
+        }
       } else {
-        cutDistanceMm += lengthMm;
         const rate = state.feedMmMin > 0 ? state.feedMmMin : 1000;
-        estimatedMinutes += lengthMm / rate;
+        const nextCut = cutDistanceMm + lengthMm;
+        const nextEst = estimatedMinutes + lengthMm / rate;
+        if (!Number.isFinite(nextCut) || !Number.isFinite(nextEst)) {
+          parseErrors.push({
+            line: lineNum,
+            reason: 'numeric-overflow',
+            message: 'Cumulative cut distance overflows finite numeric range.',
+          });
+        } else {
+          cutDistanceMm = nextCut;
+          estimatedMinutes = nextEst;
+        }
       }
     }
   }

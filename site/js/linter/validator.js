@@ -16,13 +16,13 @@ export function validateGcode(source, options = {}) {
 
   const units = parsed.detectedUnits;
   const zZero = options.zZero === 'spoilboard' ? 'spoilboard' : 'top';
-  const thicknessMm = typeof options.thicknessMm === 'number' && options.thicknessMm > 0
+  const thicknessMm = typeof options.thicknessMm === 'number' && Number.isFinite(options.thicknessMm) && options.thicknessMm > 0
     ? options.thicknessMm
     : 19.05; // 3/4" default plywood
-  const spoilboardAllowanceMm = typeof options.spoilboardAllowanceMm === 'number' && options.spoilboardAllowanceMm >= 0
+  const spoilboardAllowanceMm = typeof options.spoilboardAllowanceMm === 'number' && Number.isFinite(options.spoilboardAllowanceMm) && options.spoilboardAllowanceMm >= 0
     ? options.spoilboardAllowanceMm
     : machine.defaultSpoilboardAllowanceMm;
-  const safeZMm = typeof options.safeZMm === 'number' && options.safeZMm >= 0
+  const safeZMm = typeof options.safeZMm === 'number' && Number.isFinite(options.safeZMm) && options.safeZMm >= 0
     ? options.safeZMm
     : machine.defaultSafeZMm;
 

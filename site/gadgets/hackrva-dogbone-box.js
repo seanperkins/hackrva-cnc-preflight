@@ -14,15 +14,32 @@
   "use strict";
   var p = loftline.params;
   var inch = loftline.inch;
-  var W = p.boxWidth > 0 ? p.boxWidth : 10 * inch;
-  var D = p.boxDepth > 0 ? p.boxDepth : 6 * inch;
-  var H = p.boxHeight > 0 ? p.boxHeight : 4 * inch;
-  var T = p.thickness > 0 ? p.thickness : 0.5 * inch;
-  var fw = p.fingerWidth > T ? p.fingerWidth : Math.max(1 * inch, T * 1.5);
-  var clr = p.clearance >= 0 ? p.clearance : 0.01 * inch;
-  var bitD = p.bitDiameter > 0 ? p.bitDiameter : 0.25 * inch;
+  function finiteVal(val, fallback, label) {
+    if (val === undefined || val === null || val === "") return fallback;
+    if (typeof val !== "number" || !Number.isFinite(val)) {
+      throw new Error(label + " must be a finite number.");
+    }
+    return val;
+  }
+  var rawW = finiteVal(p.boxWidth, 10 * inch, "Box width");
+  var rawD = finiteVal(p.boxDepth, 6 * inch, "Box depth");
+  var rawH = finiteVal(p.boxHeight, 4 * inch, "Box height");
+  var rawT = finiteVal(p.thickness, 0.5 * inch, "Material thickness");
+  var rawFw = finiteVal(p.fingerWidth, 1 * inch, "Finger width");
+  var rawClr = finiteVal(p.clearance, 0.01 * inch, "Fit clearance");
+  var rawBitD = finiteVal(p.bitDiameter, 0.25 * inch, "Endmill diameter");
+  var W = rawW > 0 ? rawW : 10 * inch;
+  var D = rawD > 0 ? rawD : 6 * inch;
+  var H = rawH > 0 ? rawH : 4 * inch;
+  var T = rawT > 0 ? rawT : 0.5 * inch;
+  var fw = rawFw > T ? rawFw : Math.max(1 * inch, T * 1.5);
+  var clr = rawClr >= 0 ? rawClr : 0.01 * inch;
+  var bitD = rawBitD > 0 ? rawBitD : 0.25 * inch;
   var r = bitD / 2;
   var gap = Math.max(bitD * 2.5, 0.6 * inch);
+  if (T * 2 >= Math.min(W, D, H) - 1e-6) {
+    throw new Error("Material thickness is too large for box dimensions (2 x thickness must be smaller than width, depth, and height).");
+  }
 
   function norm(dx, dy) {
     var l = Math.sqrt(dx * dx + dy * dy);
@@ -92,10 +109,13 @@
     var uy = dy / len;
     var count = Math.max(3, Math.floor(len / fw));
     if (count % 2 === 0) count += 1;
-    if (count > 99) {
+    if (!Number.isFinite(count) || count > 99) {
       throw new Error("Fingers per edge exceed the 99 safety limit (" + count + "). Increase finger width or reduce box size.");
     }
     var seg = len / count;
+    if (!Number.isFinite(seg) || clr >= seg - 1e-6) {
+      throw new Error("Fit clearance must be smaller than finger segment width to prevent self-intersecting joints.");
+    }
     var pts = [[p0[0], p0[1]]];
     for (var i = 0; i < count; i++) {
       var s0 = i * seg;
@@ -134,6 +154,13 @@
         dedup.push(raw[i]);
       }
     }
+    if (dedup.length > 1) {
+      var first = dedup[0];
+      var last = dedup[dedup.length - 1];
+      if (Math.abs(first[0] - last[0]) < 1e-5 && Math.abs(first[1] - last[1]) < 1e-5) {
+        dedup.pop();
+      }
+    }
     return applyDogbones(dedup);
   }
 
@@ -168,6 +195,9 @@
     totalReliefs += built.reliefs;
     var ox = colX + T;
     var oy = rowY + T;
+    if (!Number.isFinite(ox + def.w) || !Number.isFinite(oy + def.h)) {
+      throw new Error("Box layout dimensions overflowed finite bounds.");
+    }
 
     var pb = loftline.path();
     pb.moveTo(built.points[0][0] + ox, built.points[0][1] + oy);
