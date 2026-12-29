@@ -421,8 +421,6 @@ export function parseGcode(source, options = {}) {
     let blockPlaneCode = null;
     let blockMotionCode = null;
     let blockSpindleCode = null;
-    let sawSpindleOnInBlock = false;
-    let sawSpindleOffInBlock = false;
 
     const recordModalGroup = (prev, code, groupName) => {
       if (prev && prev !== code) {
@@ -447,12 +445,8 @@ export function parseGcode(source, options = {}) {
         }
       } else if (w.letter === 'M') {
         const code = normalizeCode('M', w.value);
-        if (code === 'M3' || code === 'M4') {
+        if (code === 'M3' || code === 'M4' || code === 'M5') {
           blockSpindleCode = recordModalGroup(blockSpindleCode, code, 'spindle');
-          sawSpindleOnInBlock = true;
-        } else if (code === 'M5') {
-          blockSpindleCode = recordModalGroup(blockSpindleCode, code, 'spindle');
-          sawSpindleOffInBlock = true;
         }
       } else if (w.letter === 'S') {
         if (sawSpeedWord) {
@@ -543,7 +537,7 @@ export function parseGcode(source, options = {}) {
           state.feedMmMin = nextFeed;
         }
       } else if (w.letter === 'S') {
-        if (state.spindleOn && !sawSpindleOnInBlock && !sawSpindleOffInBlock) {
+        if (state.spindleOn && !blockSpindleCode) {
           spindleEvents.push({ line: lineNum, code: 'S', rpm: state.rpm, on: true });
         }
       } else if (w.letter === 'T') {

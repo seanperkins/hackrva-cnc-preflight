@@ -45,7 +45,11 @@ class FakeElement {
     if (idx >= 0) this.children.splice(idx, 1);
     return child;
   }
-  setAttribute(k, v) { this.attributes.set(k, String(v)); }
+  setAttribute(k, v) {
+    const s = String(v);
+    this.attributes.set(k, s);
+    if (k === 'value') this.value = s;
+  }
   getAttribute(k) { return this.attributes.get(k) ?? null; }
   addEventListener(type, fn) {
     if (!this.listeners.has(type)) this.listeners.set(type, []);
@@ -100,16 +104,19 @@ function installFakeDom() {
       this.onload = null;
       this.onerror = null;
       this.aborted = false;
+      this.settled = false;
       this.file = null;
       readers.push(this);
     }
     readAsText(file) { this.file = file; }
     abort() { this.aborted = true; }
     complete(text) {
+      this.settled = true;
       this.result = text;
       this.onload?.();
     }
     fail() {
+      this.settled = true;
       this.onerror?.();
     }
   }
@@ -266,4 +273,140 @@ test('app handlers keep verdict, file reads, templates, and setup checks fail-cl
   const { el } = await import('../site/js/dom.js');
   const safeDiv = el('div', { onclick: 'alert(1)', className: 'ok' });
   assert.equal(safeDiv.getAttribute('onclick'), null);
+});
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test('property: app state machine preserves verdict/textarea/file-meta/abort invariants across 120 seeded UI transitions', async () => {
+  const { byId, readers } = installFakeDom();
+  await import(`../site/js/app.js?prop=${Date.now()}`);
+
+  const rand = mulberry32(1010);
+  const validGcode = 'G20 G90\nS16000 M3\nG0 Z0.25\nG1 X2 F60\nM5\nM30';
+  const badGcode = 'G20 G90\nG0 Z-2\nM30';
+  let activeReader = null;
+  let fileSeq = 0;
+
+  for (let step = 0; step < 120; step++) {
+    const action = Math.floor(rand() * 10);
+    const prevActive = activeReader;
+
+    if (action === 0) {
+      fileSeq++;
+      byId.get('gcode-file').files = [{ name: `job-${fileSeq}.nc`, size: 512 }];
+      byId.get('gcode-file').dispatch('change');
+      activeReader = readers[readers.length - 1];
+      if (prevActive && !prevActive.settled) {
+        assert.equal(prevActive.aborted, true, `step ${step}: prior reader was not aborted on new upload`);
+      }
+      assert.equal(byId.get('gcode-input').value, '');
+      assert.match(byId.get('verdict-title').textContent, /Loading File/);
+      assert.equal(byId.get('stat-moves').textContent, '0');
+    } else if (action === 1) {
+      const countBefore = readers.length;
+      byId.get('gcode-file').files = [{ name: `huge-${step}.nc`, size: 12 * 1024 * 1024 }];
+      byId.get('gcode-file').dispatch('change');
+      assert.equal(readers.length, countBefore);
+      if (prevActive && !prevActive.settled) assert.equal(prevActive.aborted, true);
+      activeReader = null;
+      assert.equal(byId.get('gcode-input').value, '');
+      assert.match(byId.get('verdict-title').textContent, /FILE TOO LARGE/);
+      byId.get('btn-run-lint').dispatch('click');
+      assert.match(byId.get('verdict-title').textContent, /FILE TOO LARGE/);
+    } else if (action === 2 && readers.length > 0) {
+      const r = readers[Math.floor(rand() * readers.length)];
+      const beforeMeta = byId.get('file-meta').textContent;
+      const beforeVal = byId.get('gcode-input').value;
+      const isCurrent = r === activeReader && !r.aborted && !r.settled;
+      r.complete(rand() < 0.5 ? validGcode : badGcode);
+      if (!isCurrent) {
+        assert.equal(byId.get('file-meta').textContent, beforeMeta, `step ${step}: stale reader overwrote file-meta`);
+        assert.equal(byId.get('gcode-input').value, beforeVal, `step ${step}: stale reader overwrote textarea`);
+      } else {
+        activeReader = null;
+        assert.ok(byId.get('file-meta').textContent.startsWith(r.file.name));
+      }
+    } else if (action === 3 && readers.length > 0) {
+      const r = readers[Math.floor(rand() * readers.length)];
+      const beforeTitle = byId.get('verdict-title').textContent;
+      const isCurrent = r === activeReader && !r.aborted && !r.settled;
+      r.fail();
+      if (!isCurrent) {
+        assert.equal(byId.get('verdict-title').textContent, beforeTitle, `step ${step}: stale error overwrote verdict`);
+      } else {
+        activeReader = null;
+        assert.match(byId.get('verdict-title').textContent, /FILE READ FAILED/);
+        assert.equal(byId.get('gcode-input').value, '');
+      }
+    } else if (action === 4) {
+      byId.get('gcode-input').value = rand() < 0.3 ? '' : badGcode;
+      byId.get('gcode-input').dispatch('input');
+      if (prevActive && !prevActive.settled) assert.equal(prevActive.aborted, true);
+      activeReader = null;
+      assert.ok(!byId.get('verdict-title').textContent.includes('PASS'));
+      assert.equal(byId.get('stat-moves').textContent, '0');
+    } else if (action === 5) {
+      byId.get('btn-clear-gcode').dispatch('click');
+      if (prevActive && !prevActive.settled) assert.equal(prevActive.aborted, true);
+      activeReader = null;
+      assert.equal(byId.get('gcode-input').value, '');
+      assert.equal(byId.get('file-meta').textContent, 'No file loaded');
+      assert.equal(byId.get('verdict-title').textContent, 'Ready to Check');
+    } else if (action === 6) {
+      byId.get('btn-sample-clean').dispatch('click');
+      if (prevActive && !prevActive.settled) assert.equal(prevActive.aborted, true);
+      activeReader = null;
+      assert.match(byId.get('verdict-title').textContent, /PASS/);
+    } else if (action === 7) {
+      byId.get('btn-sample-horror').dispatch('click');
+      if (prevActive && !prevActive.settled) assert.equal(prevActive.aborted, true);
+      activeReader = null;
+      assert.match(byId.get('verdict-title').textContent, /STOP/);
+    } else if (action === 8) {
+      const hadBlocked = /Loading File|FILE TOO LARGE|FILE READ FAILED/.test(byId.get('verdict-title').textContent);
+      const hasText = Boolean(byId.get('gcode-input').value.trim());
+      byId.get('stock-thickness').value = rand() < 0.5 ? '' : '-1';
+      byId.get('btn-run-lint').dispatch('click');
+      if (!hadBlocked && hasText) {
+        assert.match(byId.get('verdict-title').textContent, /INVALID SETUP/);
+      }
+      byId.get('stock-thickness').value = '0.75';
+    } else {
+      const params = byId.get('template-params').children;
+      if (params.length > 0) {
+        const input = params[0].children[1];
+        const prev = input.value;
+        input.value = '1e308';
+        input.dispatch('input');
+        assert.equal(byId.get('btn-dl-dxf').disabled, true);
+        assert.equal(byId.get('btn-dl-svg').disabled, true);
+        assert.equal(byId.get('btn-copy-cutlist').disabled, true);
+        assert.equal(byId.get('cutlist-wrap').children.length, 0);
+        input.value = prev;
+        input.dispatch('input');
+        assert.equal(byId.get('btn-dl-dxf').disabled, false);
+        const img = byId.get('svg-preview').children[0];
+        assert.equal(img?.tagName, 'IMG');
+        const decodedSvg = decodeURIComponent((img.getAttribute('src') ?? '').replace(/^data:image\/svg\+xml,/, ''));
+        assert.ok(
+          decodedSvg.includes('<circle ') || decodedSvg.includes('<polygon '),
+          'preview SVG must contain rendered template geometry',
+        );
+      }
+    }
+
+    if (byId.get('verdict-title').textContent.includes('PASS')) {
+      assert.ok(byId.get('gcode-input').value.trim().length > 0, `step ${step}: PASS with empty textarea`);
+      assert.ok(Number(byId.get('stat-moves').textContent) > 0, `step ${step}: PASS with 0 moves`);
+    }
+  }
 });

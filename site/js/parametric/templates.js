@@ -150,7 +150,6 @@ export const TEMPLATES = Object.freeze([
       if (boardW + 1e-9 < margin * 2 || boardH + 1e-9 < margin * 2) {
         throw new Error(`Board dimensions must be at least twice the edge margin (${fmt(margin * 2, units)}).`);
       }
-      assertFiniteDimensions(boardW, boardH, 'Bench dog board');
 
       const entities = [rectEntity(0, 0, boardW, boardH, 'CUT_OUTSIDE', 0)];
       const usableW = Math.max(0, boardW - margin * 2);

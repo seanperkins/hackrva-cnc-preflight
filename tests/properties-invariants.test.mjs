@@ -55,16 +55,11 @@ function assertValidSvgStructure(svg) {
   // Strip quoted attribute values so escaped text inside aria-label is not misread as an attribute
   const withoutQuotedVals = svg.replace(/"[^"]*"/g, '""');
   assert.ok(!/\son[a-z]+\s*=/i.test(withoutQuotedVals), 'SVG must not contain event handler attributes');
-  // Every circle radius must be strictly positive
   for (const m of svg.matchAll(/<circle[^>]*\sr="([^"]+)"/g)) {
     const r = Number(m[1]);
     assert.ok(Number.isFinite(r) && r > 0, `SVG circle radius must be positive, got ${m[1]}`);
   }
 }
-
-// ============================================================================
-// Cluster 1: G-code Lexer & Parser Invariants
-// ============================================================================
 
 test('property: line-ending equivalence (LF, CRLF, bare CR, mixed) across 100 generated programs', () => {
   const rand = mulberry32(101);
@@ -115,13 +110,11 @@ test('property: comment scoping handles parens, semicolons inside parens, nested
   for (let i = 0; i < 60; i++) {
     const note = notes[i % notes.length];
     const z = -(2 + rand() * 30).toFixed(2);
-    // Semicolon inside parenthetical comment must NOT hide trailing hazardous G-code
     const res = validateGcode(`G21 G90\nG0 Z5\n(${note}) G0 Z${z}\nM5\nM30`, { machineId: 'avid-pro6096' });
     assert.equal(res.parsed.moves.length, 2);
     assert.ok(issueIds(res).has('rapid-plunge'), `semicolon inside parens hid rapid plunge on trial ${i}`);
   }
 
-  // Unmatched closing ')' outside comment must fail closed (BUG-2 regression + property)
   for (const line of [')', 'G0 Z5 )', 'G1 X10) F100', '(ok)) G0 Z5']) {
     const stripped = stripCommentsWithErrors(line);
     assert.equal(stripped.error?.reason, 'unmatched-paren', `expected unmatched-paren for "${line}"`);
@@ -130,7 +123,6 @@ test('property: comment scoping handles parens, semicolons inside parens, nested
   assert.equal(strayRes.summary.passed, false);
   assert.ok(issueIds(strayRes).has('parse-error'));
 
-  // Nested and unclosed parens fail closed while still parsing trailing G-code after first ')'
   const nested = stripCommentsWithErrors('((outer) G0 Z-40 )');
   assert.equal(nested.error?.reason, 'nested-paren');
   assert.equal(nested.text, 'G0 Z-40');
@@ -141,7 +133,6 @@ test('property: comment scoping handles parens, semicolons inside parens, nested
 });
 
 test('property: intra-block word order invariance for units, spindle S/M3/M5, and tool changes', () => {
-  // S0 M5 and M5 S0 must both pass cleanly (BUG-3 regression)
   const s0m5 = validateGcode('G21 G90\nS16000 M3\nG0 Z5\nG1 Z-1 F300\nG0 Z5\nS0 M5\nM30', { machineId: 'avid-pro6096' });
   const m5s0 = validateGcode('G21 G90\nS16000 M3\nG0 Z5\nG1 Z-1 F300\nG0 Z5\nM5 S0\nM30', { machineId: 'avid-pro6096' });
   assert.equal(s0m5.summary.passed, true);
@@ -149,19 +140,16 @@ test('property: intra-block word order invariance for units, spindle S/M3/M5, an
   assert.equal(s0m5.issues.length, 0);
   assert.equal(m5s0.issues.length, 0);
 
-  // S0 M3 and M3 S0 must both fail with rpm-out-of-range error
   for (const block of ['S0 M3', 'M3 S0', 'S-100 M3', 'M3 S-100']) {
     const res = validateGcode(`G21 G90\nS16000\n${block}\nG0 Z5\nG1 X10 F300\nM5\nM30`, { machineId: 'avid-pro6096' });
     assert.equal(res.summary.passed, false, `expected failure for ${block}`);
     assert.equal(res.issues.find((i) => i.id === 'rpm-out-of-range')?.severity, 'error');
   }
 
-  // S0 alone while spindle is running still errors
   const midZero = validateGcode('G21 G90\nS16000 M3\nG0 Z5\nS0\nG1 X10 F300\nM5\nM30', { machineId: 'avid-pro6096' });
   assert.equal(midZero.summary.passed, false);
   assert.equal(midZero.issues.find((i) => i.id === 'rpm-out-of-range')?.severity, 'error');
 
-  // Permutations of G20/G21 + X + Y + F on a single block produce identical coordinates & feed
   const rand = mulberry32(303);
   for (let i = 0; i < 40; i++) {
     const unitCode = i % 2 === 0 ? 'G21' : 'G20';
@@ -169,7 +157,6 @@ test('property: intra-block word order invariance for units, spindle S/M3/M5, an
     const y = (1 + rand() * 10).toFixed(3);
     const f = (20 + rand() * 80).toFixed(1);
     const words = [unitCode, 'G1', `X${x}`, `Y${y}`, `F${f}`];
-    // Fisher-Yates shuffle
     const perm = [...words];
     for (let k = perm.length - 1; k > 0; k--) {
       const j = Math.floor(rand() * (k + 1));
@@ -184,7 +171,6 @@ test('property: intra-block word order invariance for units, spindle S/M3/M5, an
 });
 
 test('property: duplicate words, conflicting modals, missing motion mode, and numeric overflow fail closed', () => {
-  // BUG-1 & BUG-13: huge numeric overflow (including non-axis words S/T) and scientific notation
   const huge = '9'.repeat(320);
   const overflowCases = [
     `G21 G90\nM3 S16000\nG0 Z5\nG1 X-${huge} F100\nM5\nM30`,
@@ -207,7 +193,6 @@ test('property: duplicate words, conflicting modals, missing motion mode, and nu
   assert.equal(inchOverflow.parsed.moves.length, 1, 'overflowing move must not emit a phantom move');
   assert.ok(inchOverflow.parsed.parseErrors.some((e) => e.reason === 'numeric-overflow'));
 
-  // BUG-13: finite and huge scientific notation must both fail closed as scientific-notation
   for (const sciLine of ['G1 X1e-3 F100', 'G1 X1e2 F100', 'G1 X1e308 F100']) {
     const res = validateGcode(`G20 G90\nM3 S16000\nG0 Z1\n${sciLine}\nM5\nM30`, { machineId: 'avid-pro6096' });
     assert.equal(res.summary.passed, false, `expected scientific-notation failure for ${sciLine}`);
@@ -217,7 +202,6 @@ test('property: duplicate words, conflicting modals, missing motion mode, and nu
     );
   }
 
-  // Macros, unmodeled canned cycles (even after active G0/G1), and O-code subroutines must fail closed with exact reasons
   const macroRes = validateGcode('G21 G90\nM3 S16000\n#1=5\nG0 Z5\nG1 X10 F300\nM5\nM30', { machineId: 'avid-pro6096' });
   assert.ok(macroRes.parsed.parseErrors.some((e) => e.reason === 'macro-syntax'));
 
@@ -234,12 +218,10 @@ test('property: duplicate words, conflicting modals, missing motion mode, and nu
   assert.equal(oCodeRes.summary.passed, false);
   assert.ok(oCodeRes.parsed.parseErrors.some((e) => e.reason === 'subroutine'));
 
-  // BUG-4: axis words before any motion mode must fail closed
   const noMode = validateGcode('G21 G90\nM3 S16000\nX100 Y100 Z-50 F1000\nG0 Z5\nM5\nM30', { machineId: 'avid-pro6096' });
   assert.equal(noMode.summary.passed, false);
   assert.equal(noMode.parsed.parseErrors[0]?.reason, 'missing-motion-mode');
 
-  // BUG-5: duplicate words (X/Y/Z/I/J/K/R/F/S) and conflicting modal groups fail closed
   const badBlocks = [
     'G0 X1 X2',
     'G0 Y1 Y2',
@@ -306,10 +288,6 @@ test('property: adversarial fuzzer never throws or produces non-finite bounds/me
   }
 });
 
-// ============================================================================
-// Cluster 2: 3D Motion, Analytic Arc Extrema & Plunge Safety Invariants
-// ============================================================================
-
 test('property: analytic G17/G18/G19 arc bounds, minZ, lengthMm, and maxDownwardRatio match numerical oracle across 240 arcs', () => {
   const rand = mulberry32(505);
   const planes = [
@@ -375,7 +353,6 @@ test('property: analytic G17/G18/G19 arc bounds, minZ, lengthMm, and maxDownward
     assert.equal(parsed.arcErrors.length, 0, `unexpected arc error on trial ${trial}: ${JSON.stringify(parsed.arcErrors)}`);
     const move = parsed.moves[1];
 
-    // Dense 2000-step numerical oracle
     const N = 2000;
     let numMinX = Infinity, numMaxX = -Infinity;
     let numMinY = Infinity, numMaxY = -Infinity;
@@ -423,7 +400,6 @@ test('property: analytic G17/G18/G19 arc bounds, minZ, lengthMm, and maxDownward
 });
 
 test('property: arc validation rejects R0 on short chords, conflicting R+I/J/K, zero-chord R, and mismatch across planes', () => {
-  // BUG-6 regressions
   const shortR0 = parseGcode('G21 G90\nG0 X0 Y0\nG2 X0.02 Y0 R0 F100\nM30');
   assert.equal(shortR0.arcErrors[0]?.reason, 'zero-radius');
 
@@ -442,7 +418,6 @@ test('property: arc validation rejects R0 on short chords, conflicting R+I/J/K, 
 test('property: safety validator catches spoilboard gouge, spindle-off cut, rapid hazards, plunge limits, and non-finite options', () => {
   const rand = mulberry32(606);
 
-  // BUG-7 regression: non-finite thicknessMm/spoilboardAllowanceMm/safeZMm must NOT disable safety checks
   const infOpts = validateGcode('G21 G90\nM3 S16000\nG0 Z5\nG1 Z-100 F300\nM5\nM30', {
     machineId: 'avid-pro6096',
     thicknessMm: Infinity,
@@ -459,7 +434,6 @@ test('property: safety validator catches spoilboard gouge, spindle-off cut, rapi
     const stockBottom = zZero === 'spoilboard' ? 0 : -thickness;
     const safeZ = stockTop + 8;
 
-    // 1. Cut deeper than limit must ALWAYS trigger spoilboard-gouge
     const gougeZ = stockBottom - allow - (0.5 + rand() * 5);
     const gougeRes = validateGcode(
       `G21 G90\nM3 S16000\nG0 Z${safeZ.toFixed(2)}\nG1 Z${gougeZ.toFixed(2)} F300\nG0 Z${safeZ.toFixed(2)}\nM5\nM30`,
@@ -467,7 +441,6 @@ test('property: safety validator catches spoilboard gouge, spindle-off cut, rapi
     );
     assert.ok(issueIds(gougeRes).has('spoilboard-gouge'), `missed spoilboard-gouge (zZero=${zZero}, Z=${gougeZ})`);
 
-    // 2. Cut inside stock with spindle OFF must ALWAYS trigger cut-spindle-off
     const cutZ = stockTop - (1 + rand() * (thickness * 0.5));
     const noSpindle = validateGcode(
       `G21 G90\nG0 Z${safeZ.toFixed(2)}\nG1 Z${cutZ.toFixed(2)} F300\nG0 Z${safeZ.toFixed(2)}\nM5\nM30`,
@@ -475,7 +448,6 @@ test('property: safety validator catches spoilboard gouge, spindle-off cut, rapi
     );
     assert.ok(issueIds(noSpindle).has('cut-spindle-off'));
 
-    // 3. Rapid XY inside stock must ALWAYS trigger rapid-into-stock; rapid down into stock triggers rapid-plunge
     const rapidRes = validateGcode(
       `G21 G90\nM3 S16000\nG0 Z${safeZ.toFixed(2)}\nG0 Z${cutZ.toFixed(2)}\nG0 X20\nG0 Z${safeZ.toFixed(2)}\nM5\nM30`,
       { machineId: 'avid-pro6096', zZero, thicknessMm: thickness, spoilboardAllowanceMm: allow },
@@ -483,7 +455,6 @@ test('property: safety validator catches spoilboard gouge, spindle-off cut, rapi
     assert.ok(issueIds(rapidRes).has('rapid-plunge'));
     assert.ok(issueIds(rapidRes).has('rapid-into-stock'));
 
-    // 4. Clean cut strictly inside stock at safe plunge/RPM/travel must ALWAYS pass with 0 errors and 0 warnings
     const cleanRes = validateGcode(
       `G21 G90\nM3 S16000\nG0 Z${safeZ.toFixed(2)}\nG1 Z${cutZ.toFixed(2)} F300\nG1 X40 Y20 F1200\nG0 Z${safeZ.toFixed(2)}\nM5\nM30`,
       { machineId: 'avid-pro6096', zZero, thicknessMm: thickness, spoilboardAllowanceMm: allow },
@@ -492,10 +463,6 @@ test('property: safety validator catches spoilboard gouge, spindle-off cut, rapi
     assert.equal(cleanRes.summary.warnings, 0, JSON.stringify(cleanRes.issues));
   }
 });
-
-// ============================================================================
-// Cluster 3: Parametric DXF/SVG, Dogbone & LoftLine Gadget Invariants
-// ============================================================================
 
 test('property: dogbone reliefs reach corner along uSolid and never invert across 200 random corners', () => {
   const rand = mulberry32(707);
@@ -515,13 +482,11 @@ test('property: dogbone reliefs reach corner along uSolid and never invert acros
     assert.ok(relief, `expected concave relief on trial ${i}`);
     assert.ok(relief.arcPoints.length >= 2);
 
-    // Start/end match entry/exit
     const first = relief.arcPoints[0];
     const last = relief.arcPoints[relief.arcPoints.length - 1];
     assert.ok(Math.hypot(first[0] - relief.entry[0], first[1] - relief.entry[1]) < 1e-6);
     assert.ok(Math.hypot(last[0] - relief.exit[0], last[1] - relief.exit[1]) < 1e-6);
 
-    // Every point finite; reaches corner (proj >= 0); never swings behind entry/exit on air side
     const entryProj = (relief.entry[0] - curr[0]) * relief.uSolid[0] + (relief.entry[1] - curr[1]) * relief.uSolid[1];
     const projs = relief.arcPoints.map(([px, py]) => {
       assert.ok(Number.isFinite(px) && Number.isFinite(py));
@@ -531,7 +496,6 @@ test('property: dogbone reliefs reach corner along uSolid and never invert acros
     assert.ok(Math.min(...projs) >= entryProj - 1e-6, `trial ${i} inverted into air side`);
   }
 
-  // Convex polygons (both CCW and CW) must produce ZERO reliefs
   const rectCCW = [[0, 0], [10, 0], [10, 6], [0, 6]];
   const rectCW = [...rectCCW].reverse();
   assert.equal(applyDogbones(rectCCW, 0.25).reliefs.length, 0);
@@ -542,7 +506,6 @@ test('property: all 5 parametric templates produce non-overlapping finite DXF/SV
   const rand = mulberry32(808);
   const hostilePool = [0, -5, 1e-6, 1e6, 1e308, Infinity, -Infinity, NaN];
 
-  // Explicit regressions for BUG-8, BUG-9, BUG-10
   const tray = TEMPLATES.find((t) => t.id === 'router-bit-tray');
   assert.throws(
     () => tray.generate({ halfCount: 4, quarterCount: 0, eighthCount: 0, er20Count: 0, clearance: 1.0, margin: 0.75 }, 'inch'),
@@ -579,13 +542,12 @@ test('property: all 5 parametric templates produce non-overlapping finite DXF/SV
       try {
         drawing = tpl.generate(vals, units);
       } catch {
-        continue; // cleanly rejected out-of-range/overlapping/overflowing input
+        continue;
       }
 
       assert.ok(Number.isFinite(drawing.width) && drawing.width > 0);
       assert.ok(Number.isFinite(drawing.height) && drawing.height > 0);
 
-      // Circles on the same drawing must never overlap and must stay inside board for bench-dog-grid
       const circles = drawing.entities.filter((e) => e.type === 'circle');
       for (let a = 0; a < circles.length; a++) {
         assert.ok(circles[a].r > 0 && Number.isFinite(circles[a].r));
@@ -608,14 +570,12 @@ test('property: all 5 parametric templates produce non-overlapping finite DXF/SV
 });
 
 test('property: DXF/SVG exporters escape hostile titles, reject invalid layers, and reject non-positive circle radii', () => {
-  // BUG-11 regression: toSvg must reject r <= 0 just like toDxfR12
   for (const badR of [0, -5, Number.NaN, Infinity]) {
     const drawing = { title: 'BadCircle', units: 'mm', entities: [{ type: 'circle', layer: 'DRILL', cx: 10, cy: 10, r: badR }] };
     assert.throws(() => toDxfR12(drawing));
     assert.throws(() => toSvg(drawing));
   }
 
-  // Hostile XSS / XML / DXF-injection payloads in titles and layer names
   const hostileTitles = [
     '" onload="alert(1)" data-x="',
     '<script>alert(1)</script>',
@@ -697,7 +657,6 @@ test('property: all 3 LoftLine gadgets enforce finiteness, non-overlapping holes
     return shapes;
   };
 
-  // Regressions for BUG-8, BUG-9, BUG-10 in gadgets
   assert.throws(() => runGadget('hackrva-bench-dog-grid.js', { holeDiameter: 6, pitch: 2, margin: 3.5 }), /do not overlap/);
   assert.throws(() => runGadget('hackrva-bench-dog-grid.js', { boardWidth: Infinity, pitch: Infinity }), /finite number/);
   assert.throws(() => runGadget('hackrva-router-bit-tray.js', { halfCount: 4, clearance: 1.0 }), /holes overlap/);
@@ -707,7 +666,6 @@ test('property: all 3 LoftLine gadgets enforce finiteness, non-overlapping holes
   assert.throws(() => runGadget('hackrva-dogbone-box.js', { boxHeight: 2, thickness: 1.2 }), /too large for box dimensions/);
   assert.throws(() => runGadget('hackrva-dogbone-box.js', { boxWidth: Infinity, fingerWidth: Infinity }), /finite number/);
 
-  // Seeded valid runs in both inch and mm
   const rand = mulberry32(909);
   for (let i = 0; i < 15; i++) {
     const units = i % 2 === 0 ? 'inch' : 'mm';
@@ -741,10 +699,6 @@ test('property: all 3 LoftLine gadgets enforce finiteness, non-overlapping holes
   }
 });
 
-// ============================================================================
-// Cluster 4: DOM & App State Machine Invariants
-// ============================================================================
-
 test('property: DOM el() blocks case-insensitive on* string attributes across event names', () => {
   const attrs = new Map();
   const listeners = [];
@@ -775,232 +729,5 @@ test('property: DOM el() blocks case-insensitive on* string attributes across ev
     assert.equal(listeners[0][1], fn);
   } finally {
     globalThis.document = prevDoc;
-  }
-});
-
-test('property: app state machine preserves verdict/textarea/file-meta/abort invariants across 120 seeded UI transitions', async () => {
-  class FakeClassList {
-    constructor() { this.set = new Set(); }
-    add(...n) { n.forEach((x) => this.set.add(x)); }
-    remove(...n) { n.forEach((x) => this.set.delete(x)); }
-    toggle(n, f) {
-      if (f === undefined) { if (this.set.has(n)) { this.set.delete(n); return false; } this.set.add(n); return true; }
-      if (f) this.set.add(n); else this.set.delete(n);
-      return Boolean(f);
-    }
-  }
-  class FakeEl {
-    constructor(tag, id = '') {
-      this.tagName = tag.toUpperCase();
-      this.id = id;
-      this.className = '';
-      this.classList = new FakeClassList();
-      this.textContent = '';
-      this.value = '';
-      this.hidden = false;
-      this.disabled = false;
-      this.dataset = {};
-      this.attributes = new Map();
-      this.children = [];
-      this.listeners = new Map();
-      this.files = [];
-    }
-    get firstChild() { return this.children[0] ?? null; }
-    appendChild(c) { this.children.push(c); return c; }
-    removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); return c; }
-    setAttribute(k, v) {
-      const s = String(v);
-      this.attributes.set(k, s);
-      if (k === 'value') this.value = s;
-    }
-    getAttribute(k) { return this.attributes.get(k) ?? null; }
-    addEventListener(t, fn) { if (!this.listeners.has(t)) this.listeners.set(t, []); this.listeners.get(t).push(fn); }
-    dispatch(t, ev = {}) { for (const fn of this.listeners.get(t) ?? []) fn({ target: this, preventDefault() {}, ...ev }); }
-    querySelectorAll() { return []; }
-    closest() { return this; }
-    focus() {}
-    getBoundingClientRect() { return { left: 0, top: 0, width: 640, height: 400 }; }
-    getContext() { return new Proxy({}, { get: (_t, p) => (p === 'canvas' ? this : () => {}), set: () => true }); }
-  }
-
-  const byId = new Map();
-  for (const id of [
-    'btn-gadgets', 'btn-theme', 'tab-linter', 'tab-templates', 'gadgets-drawer',
-    'btn-gadgets-close', 'panel-linter', 'panel-templates', 'machine-select',
-    'variant-wrap', 'variant-select', 'z-zero', 'setup-units', 'stock-thickness',
-    'safe-z', 'spoilboard-allow', 'max-plunge', 'rpm-min', 'rpm-max',
-    'btn-sample-clean', 'btn-sample-horror', 'gcode-file', 'file-meta',
-    'gcode-input', 'btn-run-lint', 'btn-clear-gcode', 'verdict-banner',
-    'verdict-title', 'verdict-sub', 'stat-errors', 'stat-warnings', 'stat-moves',
-    'stat-time', 'stat-cut', 'stat-z', 'btn-zoom-in', 'btn-zoom-out',
-    'btn-zoom-fit', 'toolpath-canvas', 'issues-list', 'template-picker',
-    'tpl-title', 'tpl-desc', 'template-params', 'btn-dl-dxf', 'btn-dl-svg',
-    'btn-copy-cutlist', 'tpl-dims', 'svg-preview', 'cutlist-wrap',
-    'tpl-unit-in', 'tpl-unit-mm',
-  ]) {
-    byId.set(id, new FakeEl(id === 'toolpath-canvas' ? 'canvas' : id === 'gcode-input' ? 'textarea' : 'div', id));
-  }
-
-  const pendingReaders = [];
-  let activeReader = null;
-  class FakeFileReader {
-    constructor() {
-      this.result = null;
-      this.onload = null;
-      this.onerror = null;
-      this.aborted = false;
-      this.settled = false;
-      this.file = null;
-    }
-    readAsText(file) {
-      this.file = file;
-      pendingReaders.push(this);
-      activeReader = this;
-    }
-    abort() { this.aborted = true; }
-    complete(text) { this.settled = true; this.result = text; this.onload?.(); }
-    fail() { this.settled = true; this.onerror?.(); }
-  }
-
-  globalThis.window = { devicePixelRatio: 1, addEventListener() {}, removeEventListener() {} };
-  globalThis.localStorage = { store: new Map(), getItem(k) { return this.store.get(k) ?? null; }, setItem(k, v) { this.store.set(k, v); } };
-  globalThis.FileReader = FakeFileReader;
-  globalThis.document = {
-    documentElement: new FakeEl('html'),
-    body: new FakeEl('body'),
-    getElementById: (id) => byId.get(id) ?? null,
-    createElement: (tag) => new FakeEl(tag),
-    createTextNode: (t) => ({ nodeType: 3, textContent: t }),
-  };
-
-  await import(`../site/js/app.js?prop=${Date.now()}`);
-
-  const rand = mulberry32(1010);
-  const validGcode = 'G20 G90\nS16000 M3\nG0 Z0.25\nG1 X2 F60\nM5\nM30';
-  const badGcode = 'G20 G90\nG0 Z-2\nM30';
-  let fileSeq = 0;
-
-  for (let step = 0; step < 120; step++) {
-    const action = Math.floor(rand() * 10);
-    const prevActive = activeReader;
-
-    if (action === 0) {
-      // Upload normal file (must abort any previous active reader and clear textarea/stats)
-      fileSeq++;
-      byId.get('gcode-file').files = [{ name: `job-${fileSeq}.nc`, size: 512 }];
-      byId.get('gcode-file').dispatch('change');
-      if (prevActive && !prevActive.settled) {
-        assert.equal(prevActive.aborted, true, `step ${step}: prior reader was not aborted on new upload`);
-      }
-      assert.equal(byId.get('gcode-input').value, '');
-      assert.match(byId.get('verdict-title').textContent, /Loading File/);
-      assert.equal(byId.get('stat-moves').textContent, '0');
-    } else if (action === 1) {
-      // Upload oversized >10MB file (must abort active reader, reject without creating new reader, stay failed on Run)
-      const countBefore = pendingReaders.length;
-      byId.get('gcode-file').files = [{ name: `huge-${step}.nc`, size: 12 * 1024 * 1024 }];
-      byId.get('gcode-file').dispatch('change');
-      assert.equal(pendingReaders.length, countBefore);
-      if (prevActive && !prevActive.settled) assert.equal(prevActive.aborted, true);
-      activeReader = null;
-      assert.equal(byId.get('gcode-input').value, '');
-      assert.match(byId.get('verdict-title').textContent, /FILE TOO LARGE/);
-      byId.get('btn-run-lint').dispatch('click');
-      assert.match(byId.get('verdict-title').textContent, /FILE TOO LARGE/);
-    } else if (action === 2 && pendingReaders.length > 0) {
-      // Complete a random reader (possibly stale/aborted!)
-      const r = pendingReaders[Math.floor(rand() * pendingReaders.length)];
-      const beforeMeta = byId.get('file-meta').textContent;
-      const beforeVal = byId.get('gcode-input').value;
-      const isCurrent = r === activeReader && !r.aborted && !r.settled;
-      r.complete(rand() < 0.5 ? validGcode : badGcode);
-      if (!isCurrent) {
-        assert.equal(byId.get('file-meta').textContent, beforeMeta, `step ${step}: stale reader overwrote file-meta`);
-        assert.equal(byId.get('gcode-input').value, beforeVal, `step ${step}: stale reader overwrote textarea`);
-      } else {
-        activeReader = null;
-        assert.ok(byId.get('file-meta').textContent.startsWith(r.file.name));
-      }
-    } else if (action === 3 && pendingReaders.length > 0) {
-      // Fail a random reader (possibly stale!)
-      const r = pendingReaders[Math.floor(rand() * pendingReaders.length)];
-      const beforeTitle = byId.get('verdict-title').textContent;
-      const isCurrent = r === activeReader && !r.aborted && !r.settled;
-      r.fail();
-      if (!isCurrent) {
-        assert.equal(byId.get('verdict-title').textContent, beforeTitle, `step ${step}: stale error overwrote verdict`);
-      } else {
-        activeReader = null;
-        assert.match(byId.get('verdict-title').textContent, /FILE READ FAILED/);
-        assert.equal(byId.get('gcode-input').value, '');
-      }
-    } else if (action === 4) {
-      // User edits textarea -> must NEVER leave PASS verdict standing
-      byId.get('gcode-input').value = rand() < 0.3 ? '' : badGcode;
-      byId.get('gcode-input').dispatch('input');
-      if (prevActive && !prevActive.settled) assert.equal(prevActive.aborted, true);
-      activeReader = null;
-      assert.ok(!byId.get('verdict-title').textContent.includes('PASS'));
-      assert.equal(byId.get('stat-moves').textContent, '0');
-    } else if (action === 5) {
-      // Clear button
-      byId.get('btn-clear-gcode').dispatch('click');
-      if (prevActive && !prevActive.settled) assert.equal(prevActive.aborted, true);
-      activeReader = null;
-      assert.equal(byId.get('gcode-input').value, '');
-      assert.equal(byId.get('file-meta').textContent, 'No file loaded');
-      assert.equal(byId.get('verdict-title').textContent, 'Ready to Check');
-    } else if (action === 6) {
-      // Load clean sample
-      byId.get('btn-sample-clean').dispatch('click');
-      if (prevActive && !prevActive.settled) assert.equal(prevActive.aborted, true);
-      activeReader = null;
-      assert.match(byId.get('verdict-title').textContent, /PASS/);
-    } else if (action === 7) {
-      // Load horror sample
-      byId.get('btn-sample-horror').dispatch('click');
-      if (prevActive && !prevActive.settled) assert.equal(prevActive.aborted, true);
-      activeReader = null;
-      assert.match(byId.get('verdict-title').textContent, /STOP/);
-    } else if (action === 8) {
-      // Invalid setup value + Run -> if source exists & not blocked, must fail with INVALID SETUP
-      const hadBlocked = /Loading File|FILE TOO LARGE|FILE READ FAILED/.test(byId.get('verdict-title').textContent);
-      const hasText = Boolean(byId.get('gcode-input').value.trim());
-      byId.get('stock-thickness').value = rand() < 0.5 ? '' : '-1';
-      byId.get('btn-run-lint').dispatch('click');
-      if (!hadBlocked && hasText) {
-        assert.match(byId.get('verdict-title').textContent, /INVALID SETUP/);
-      }
-      byId.get('stock-thickness').value = '0.75';
-    } else {
-      // Template preview with hostile overflow vs recovery
-      const params = byId.get('template-params').children;
-      if (params.length > 0) {
-        const input = params[0].children[1];
-        const prev = input.value;
-        input.value = '1e308';
-        input.dispatch('input');
-        assert.equal(byId.get('btn-dl-dxf').disabled, true);
-        assert.equal(byId.get('btn-dl-svg').disabled, true);
-        assert.equal(byId.get('btn-copy-cutlist').disabled, true);
-        assert.equal(byId.get('cutlist-wrap').children.length, 0);
-        input.value = prev;
-        input.dispatch('input');
-        assert.equal(byId.get('btn-dl-dxf').disabled, false);
-        const img = byId.get('svg-preview').children[0];
-        assert.equal(img?.tagName, 'IMG');
-        const decodedSvg = decodeURIComponent((img.getAttribute('src') ?? '').replace(/^data:image\/svg\+xml,/, ''));
-        assert.ok(
-          decodedSvg.includes('<circle ') || decodedSvg.includes('<polygon '),
-          'preview SVG must contain rendered template geometry',
-        );
-      }
-    }
-
-    // Global invariant after EVERY transition: PASS verdict requires non-empty textarea and moves > 0
-    if (byId.get('verdict-title').textContent.includes('PASS')) {
-      assert.ok(byId.get('gcode-input').value.trim().length > 0, `step ${step}: PASS with empty textarea`);
-      assert.ok(Number(byId.get('stat-moves').textContent) > 0, `step ${step}: PASS with 0 moves`);
-    }
   }
 });
