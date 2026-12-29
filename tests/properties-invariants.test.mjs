@@ -222,6 +222,21 @@ test('property: duplicate words, conflicting modals, missing motion mode, and nu
   assert.equal(noMode.summary.passed, false);
   assert.equal(noMode.parsed.parseErrors[0]?.reason, 'missing-motion-mode');
 
+  for (const preamble of [
+    'G28 G91 Z0.',
+    'G28.1 Z0',
+    'G30 Z0',
+    'G30.1 Z0',
+    'G92 X0 Y0 Z0',
+    'G92.1 X0',
+    'G10 L20 P1 X0 Y0 Z0',
+    'G52 X0 Y0',
+  ]) {
+    const res = validateGcode(`G21 G90\n${preamble}\nG90\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`, { machineId: 'avid-pro6096' });
+    assert.equal(res.summary.passed, true, `expected non-modal preamble "${preamble}" to pass, got ${JSON.stringify(res.issues)}`);
+    assert.equal(res.parsed.parseErrors.length, 0);
+  }
+
   const badBlocks = [
     'G0 X1 X2',
     'G0 Y1 Y2',
@@ -519,7 +534,11 @@ test('property: all 5 parametric templates produce non-overlapping finite DXF/SV
   );
   assert.throws(
     () => box.generate({ boxWidth: 10, boxDepth: 6, boxHeight: 2, thickness: 1.2, fingerWidth: 1.5, clearance: 0.01, bitDiameter: 0.25, includeLid: 1 }, 'inch'),
-    /too thick for box dimensions/,
+    /too little wall between opposite finger slots/,
+  );
+  assert.throws(
+    () => box.generate({ boxWidth: 10, boxDepth: 6, boxHeight: 2, thickness: 0.9, fingerWidth: 1.3, clearance: 0.01, bitDiameter: 0.25, includeLid: 1 }, 'inch'),
+    /too little wall between opposite finger slots/,
   );
 
   for (const tpl of TEMPLATES) {
@@ -663,7 +682,8 @@ test('property: all 3 LoftLine gadgets enforce finiteness, non-overlapping holes
   assert.throws(() => runGadget('hackrva-router-bit-tray.js', { margin: Infinity }), /finite number/);
   assert.throws(() => runGadget('hackrva-router-bit-tray.js', { halfCount: Number.NaN }), /finite number/);
   assert.throws(() => runGadget('hackrva-dogbone-box.js', { clearance: 1.5 }), /self-intersecting/);
-  assert.throws(() => runGadget('hackrva-dogbone-box.js', { boxHeight: 2, thickness: 1.2 }), /too large for box dimensions/);
+  assert.throws(() => runGadget('hackrva-dogbone-box.js', { boxHeight: 2, thickness: 1.2 }), /too little wall between opposite slots/);
+  assert.throws(() => runGadget('hackrva-dogbone-box.js', { boxHeight: 2, thickness: 0.9, fingerWidth: 1.3, bitDiameter: 0.25 }), /too little wall between opposite slots/);
   assert.throws(() => runGadget('hackrva-dogbone-box.js', { boxWidth: Infinity, fingerWidth: Infinity }), /finite number/);
 
   const rand = mulberry32(909);

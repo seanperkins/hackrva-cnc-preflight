@@ -17,6 +17,8 @@ const UNMODELED_CODES = new Set([
   'G65', 'G81', 'G82', 'G83', 'G84', 'G85', 'G86', 'G87', 'G88', 'G89', 'M98', 'M99',
 ]);
 
+const NON_MODAL_AXIS_GCODES = new Set([10, 28, 30, 52, 92]);
+
 export function stripCommentsWithErrors(rawLine) {
   let out = '';
   let inParen = false;
@@ -413,6 +415,7 @@ export function parseGcode(source, options = {}) {
     let sawToolChange = false;
     let sawToolNumber = null;
     let sawUnmodeledCode = false;
+    let sawNonModalAxisGcode = false;
     let sawFeedWord = false;
     let sawSpeedWord = false;
     let blockUnitsCode = null;
@@ -479,6 +482,9 @@ export function parseGcode(source, options = {}) {
             reason: 'unmodeled-code',
             message: `${code} is not statically simulated (canned cycle or macro call) — verify manually or expand to G0/G1 moves.`,
           });
+        }
+        if (w.value >= 0 && NON_MODAL_AXIS_GCODES.has(Math.trunc(w.value))) {
+          sawNonModalAxisGcode = true;
         }
         if (code === 'G90' || code === 'G91') {
           blockDistanceCode = recordModalGroup(blockDistanceCode, code, 'distance mode');
@@ -582,7 +588,7 @@ export function parseGcode(source, options = {}) {
     const isModalArc = (state.motionMode === 'G2' || state.motionMode === 'G3') && hasArcParam;
     const shouldMove = hasAxis || isModalArc;
 
-    if (shouldMove && !state.motionMode && !sawUnmodeledCode) {
+    if (shouldMove && !state.motionMode && !sawUnmodeledCode && !sawNonModalAxisGcode) {
       parseErrors.push({
         line: lineNum,
         reason: 'missing-motion-mode',

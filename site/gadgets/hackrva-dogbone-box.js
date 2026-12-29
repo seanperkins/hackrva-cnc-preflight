@@ -37,8 +37,8 @@
   var bitD = rawBitD > 0 ? rawBitD : 0.25 * inch;
   var r = bitD / 2;
   var gap = Math.max(bitD * 2.5, 0.6 * inch);
-  if (T * 2 >= Math.min(W, D, H) - 1e-6) {
-    throw new Error("Material thickness is too large for box dimensions (2 x thickness must be smaller than width, depth, and height).");
+  if (T * 2 + bitD >= Math.min(W, D, H) - 1e-6) {
+    throw new Error("Material thickness leaves too little wall between opposite slots and dogbone reliefs (2 x thickness + bit diameter must be smaller than width, depth, and height).");
   }
 
   function norm(dx, dy) {

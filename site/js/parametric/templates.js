@@ -360,8 +360,8 @@ export const TEMPLATES = Object.freeze([
       const bitD = num(values.bitDiameter, convert(0.25, units), 0.01);
       const includeLid = Number(values.includeLid ?? 1) >= 1;
       const gap = Math.max(bitD * 2.5, convert(0.6, units));
-      if (T * 2 >= Math.min(W, D, H) - 1e-6) {
-        throw new Error(`Material thickness (${fmt(T, units)}) is too thick for box dimensions; 2 × thickness must be less than the smallest box dimension.`);
+      if (T * 2 + bitD >= Math.min(W, D, H) - 1e-6) {
+        throw new Error(`Material thickness (${fmt(T, units)}) leaves too little wall between opposite finger slots and dogbone reliefs; 2 × thickness + bit diameter must be less than the smallest box dimension.`);
       }
 
       const topMode = includeLid ? 'slots' : 'flat';
