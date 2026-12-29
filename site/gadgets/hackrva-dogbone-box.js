@@ -154,13 +154,6 @@
         dedup.push(raw[i]);
       }
     }
-    if (dedup.length > 1) {
-      var first = dedup[0];
-      var last = dedup[dedup.length - 1];
-      if (Math.abs(first[0] - last[0]) < 1e-5 && Math.abs(first[1] - last[1]) < 1e-5) {
-        dedup.pop();
-      }
-    }
     return applyDogbones(dedup);
   }
 

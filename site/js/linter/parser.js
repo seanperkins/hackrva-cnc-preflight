@@ -1,6 +1,6 @@
 import { toMm } from './machines.js';
 
-const WORD_RE = /([A-Za-z])\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/g;
+const WORD_RE = /([A-Za-z])\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:\s*[eE]\s*[+-]?\d+)?)/g;
 const LINE_NUM_RE = /^N\d+\s*/i;
 const DEFAULT_RAPID_MM_MIN = 10000;
 
@@ -17,7 +17,7 @@ const UNMODELED_CODES = new Set([
   'G65', 'G81', 'G82', 'G83', 'G84', 'G85', 'G86', 'G87', 'G88', 'G89', 'M98', 'M99',
 ]);
 
-const NON_MODAL_AXIS_GCODES = new Set([10, 28, 30, 52, 92]);
+const NON_MODAL_AXIS_GCODES = new Set([10, 28, 30, 52, 53, 92]);
 
 export function stripCommentsWithErrors(rawLine) {
   let out = '';
@@ -103,6 +103,7 @@ function buildArc({ from, to, plane, arcOffsetsMm, rMm, clockwise, arcDistanceMo
   const offUMm = arcOffsetsMm[spec.offU] ?? null;
   const offVMm = arcOffsetsMm[spec.offV] ?? null;
   const hasOffsets = offUMm !== null || offVMm !== null;
+  const hasAnyOffset = arcOffsetsMm.i !== null || arcOffsetsMm.j !== null || arcOffsetsMm.k !== null;
   const hasR = rMm !== null;
 
   if (!hasOffsets && !hasR) {
@@ -117,12 +118,12 @@ function buildArc({ from, to, plane, arcOffsetsMm, rMm, clockwise, arcDistanceMo
     };
   }
 
-  if (hasR && hasOffsets) {
+  if (hasR && hasAnyOffset) {
     return {
       error: {
         line,
         reason: 'conflicting-params',
-        message: `Arc move (G2/G3 in ${plane} plane) cannot specify both R radius and ${spec.label} center offsets.`,
+        message: `Arc move (G2/G3 in ${plane} plane) cannot specify both R radius and I/J/K center offsets.`,
       },
       points: [[from.x, from.y, from.z], [to.x, to.y, to.z]],
       lengthMm: dist3D(from, to),
@@ -588,11 +589,11 @@ export function parseGcode(source, options = {}) {
     const isModalArc = (state.motionMode === 'G2' || state.motionMode === 'G3') && hasArcParam;
     const shouldMove = hasAxis || isModalArc;
 
-    if (shouldMove && !state.motionMode && !sawUnmodeledCode && !sawNonModalAxisGcode) {
+    if ((shouldMove || hasArcParam) && !state.motionMode && !sawUnmodeledCode && !sawNonModalAxisGcode) {
       parseErrors.push({
         line: lineNum,
         reason: 'missing-motion-mode',
-        message: 'Axis coordinates specified without an active motion mode (G0/G1/G2/G3).',
+        message: 'Axis or arc parameters specified without an active motion mode (G0/G1/G2/G3).',
       });
     }
 

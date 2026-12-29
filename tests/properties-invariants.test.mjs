@@ -177,6 +177,8 @@ test('property: duplicate words, conflicting modals, missing motion mode, and nu
     `G21 G90\nM3 S16000\nG0 Z5\nG1 Z-${huge} F3000\nM5\nM30`,
     `G21 G91\nM3 S16000\nG0 X${'9'.repeat(308)}\nG1 X${'9'.repeat(308)} F100\nM5\nM30`,
     `G20 G90\nM3 S16000\nG0 Z1\nG1 X1 F${'9'.repeat(308)}\nM5\nM30`,
+    `G20 G90\nM3 S16000\nG0 X0 Y0\nG2 X1 Y0 I${'9'.repeat(308)} J0 F100\nM5\nM30`,
+    `G21 G90\nM3 S16000\nG0 X-${'9'.repeat(308)}\nG1 X${'9'.repeat(308)} F100\nM5\nM30`,
     `G21 G90\nT${huge} M6\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`,
   ];
   for (const src of overflowCases) {
@@ -193,7 +195,7 @@ test('property: duplicate words, conflicting modals, missing motion mode, and nu
   assert.equal(inchOverflow.parsed.moves.length, 1, 'overflowing move must not emit a phantom move');
   assert.ok(inchOverflow.parsed.parseErrors.some((e) => e.reason === 'numeric-overflow'));
 
-  for (const sciLine of ['G1 X1e-3 F100', 'G1 X1e2 F100', 'G1 X1e308 F100']) {
+  for (const sciLine of ['G1 X1e-3 F100', 'G1 X1e2 F100', 'G1 X1e308 F100', 'G1 X1 e3 F100']) {
     const res = validateGcode(`G20 G90\nM3 S16000\nG0 Z1\n${sciLine}\nM5\nM30`, { machineId: 'avid-pro6096' });
     assert.equal(res.summary.passed, false, `expected scientific-notation failure for ${sciLine}`);
     assert.ok(
@@ -218,15 +220,20 @@ test('property: duplicate words, conflicting modals, missing motion mode, and nu
   assert.equal(oCodeRes.summary.passed, false);
   assert.ok(oCodeRes.parsed.parseErrors.some((e) => e.reason === 'subroutine'));
 
-  const noMode = validateGcode('G21 G90\nM3 S16000\nX100 Y100 Z-50 F1000\nG0 Z5\nM5\nM30', { machineId: 'avid-pro6096' });
-  assert.equal(noMode.summary.passed, false);
-  assert.equal(noMode.parsed.parseErrors[0]?.reason, 'missing-motion-mode');
+  for (const bareLine of ['X100 Y100 Z-50 F1000', 'I5 J5', 'R5']) {
+    const noMode = validateGcode(`G21 G90\nM3 S16000\n${bareLine}\nG0 Z5\nM5\nM30`, { machineId: 'avid-pro6096' });
+    assert.equal(noMode.summary.passed, false, `expected missing-motion-mode for "${bareLine}"`);
+    assert.equal(noMode.parsed.parseErrors[0]?.reason, 'missing-motion-mode');
+  }
 
   for (const preamble of [
     'G28 G91 Z0.',
+    'G28 Z-200',
     'G28.1 Z0',
     'G30 Z0',
     'G30.1 Z0',
+    'G53 Z0',
+    'G53 Z-200',
     'G92 X0 Y0 Z0',
     'G92.1 X0',
     'G10 L20 P1 X0 Y0 Z0',
@@ -418,9 +425,9 @@ test('property: arc validation rejects R0 on short chords, conflicting R+I/J/K, 
   const shortR0 = parseGcode('G21 G90\nG0 X0 Y0\nG2 X0.02 Y0 R0 F100\nM30');
   assert.equal(shortR0.arcErrors[0]?.reason, 'zero-radius');
 
-  for (const [plane, off] of [['G17', 'I5 J0'], ['G18', 'I5 K0'], ['G19', 'J5 K0']]) {
+  for (const [plane, off] of [['G17', 'I5 J0'], ['G17', 'K3'], ['G18', 'I5 K0'], ['G19', 'J5 K0']]) {
     const both = parseGcode(`G21 G90\n${plane}\nG0 X0 Y0 Z0\nG2 X10 Y10 Z10 ${off} R10 F100\nM30`);
-    assert.equal(both.arcErrors[0]?.reason, 'conflicting-params', `expected conflicting-params in ${plane}`);
+    assert.equal(both.arcErrors[0]?.reason, 'conflicting-params', `expected conflicting-params in ${plane} with ${off}`);
   }
 
   const zeroChordR = parseGcode('G21 G90\nG0 X0 Y0\nG2 X0 Y0 R10 F100\nM30');
@@ -433,13 +440,15 @@ test('property: arc validation rejects R0 on short chords, conflicting R+I/J/K, 
 test('property: safety validator catches spoilboard gouge, spindle-off cut, rapid hazards, plunge limits, and non-finite options', () => {
   const rand = mulberry32(606);
 
-  const infOpts = validateGcode('G21 G90\nM3 S16000\nG0 Z5\nG1 Z-100 F300\nM5\nM30', {
+  const infOpts = validateGcode('G21 G90\nM3 S16000\nG0 Z5\nG1 Z-100 F300\nM5\nT2 M6\nM30', {
     machineId: 'avid-pro6096',
     thicknessMm: Infinity,
     spoilboardAllowanceMm: Infinity,
     safeZMm: Infinity,
   });
   assert.ok(issueIds(infOpts).has('spoilboard-gouge'));
+  const tcWarn = infOpts.issues.find((i) => i.id === 'unsafe-tool-change');
+  assert.ok(tcWarn && !tcWarn.message.includes('Infinity'), `expected finite safe clearance in tool change warning, got: ${tcWarn?.message}`);
 
   for (let i = 0; i < 60; i++) {
     const zZero = i % 2 === 0 ? 'top' : 'spoilboard';
@@ -526,8 +535,25 @@ test('property: all 5 parametric templates produce non-overlapping finite DXF/SV
     () => tray.generate({ halfCount: 4, quarterCount: 0, eighthCount: 0, er20Count: 0, clearance: 1.0, margin: 0.75 }, 'inch'),
     /overlaps adjacent holes/,
   );
+  const singleHoleTray = tray.generate({ halfCount: 1, quarterCount: 0, eighthCount: 0, er20Count: 0, clearance: 1.0, margin: 0.75 }, 'inch');
+  assert.equal(singleHoleTray.entities.filter((e) => e.type === 'circle').length, 1);
+
+  const clamps = TEMPLATES.find((t) => t.id === 'avid-holddown-clamps');
+  assert.throws(
+    () => clamps.generate({ clampLength: 1e308, clampWidth: 1.5, slotWidth: 0.34, camRadius: 1e308, quantity: 4 }, 'inch'),
+    /overflowed finite bounds/,
+  );
+  const divider = TEMPLATES.find((t) => t.id === 'cross-lap-divider');
+  assert.throws(
+    () => divider.generate({ panelWidth: 18, panelHeight: 1e308, slotCount: 2, thickness: 0.75, clearance: 0.015, bitDiameter: 0.25 }, 'inch'),
+    /overflowed finite bounds/,
+  );
 
   const box = TEMPLATES.find((t) => t.id === 'dogbone-finger-box');
+  assert.throws(
+    () => box.generate({ boxWidth: 1e308, boxDepth: 6, boxHeight: 4, thickness: 0.5, fingerWidth: 1e308, clearance: 0.01, bitDiameter: 0.25, includeLid: 1 }, 'inch'),
+    /overflowed finite bounds/,
+  );
   assert.throws(
     () => box.generate({ boxWidth: 10, boxDepth: 6, boxHeight: 4, thickness: 0.5, fingerWidth: 1, clearance: 1.5, bitDiameter: 0.25, includeLid: 1 }, 'inch'),
     /prevent self-intersecting joints/,
@@ -677,8 +703,21 @@ test('property: all 3 LoftLine gadgets enforce finiteness, non-overlapping holes
   };
 
   assert.throws(() => runGadget('hackrva-bench-dog-grid.js', { holeDiameter: 6, pitch: 2, margin: 3.5 }), /do not overlap/);
+  const fallbackGrid = runGadget('hackrva-bench-dog-grid.js', { holeDiameter: 6, pitch: 0, margin: 3.5, boardWidth: 24, boardHeight: 24 });
+  const fallbackCircles = fallbackGrid.filter((s) => s.kind === 'circle');
+  assert.ok(fallbackCircles.length >= 1);
+  for (let a = 0; a < fallbackCircles.length; a++) {
+    for (let b = a + 1; b < fallbackCircles.length; b++) {
+      assert.ok(
+        Math.hypot(fallbackCircles[a].cx - fallbackCircles[b].cx, fallbackCircles[a].cy - fallbackCircles[b].cy) >=
+          fallbackCircles[a].r + fallbackCircles[b].r - 1e-6,
+      );
+    }
+  }
   assert.throws(() => runGadget('hackrva-bench-dog-grid.js', { boardWidth: Infinity, pitch: Infinity }), /finite number/);
   assert.throws(() => runGadget('hackrva-router-bit-tray.js', { halfCount: 4, clearance: 1.0 }), /holes overlap/);
+  const singleHoleGadget = runGadget('hackrva-router-bit-tray.js', { halfCount: 1, quarterCount: 0, eighthCount: 0, er20Count: 0, clearance: 1.0 });
+  assert.equal(singleHoleGadget.filter((s) => s.kind === 'circle').length, 1);
   assert.throws(() => runGadget('hackrva-router-bit-tray.js', { margin: Infinity }), /finite number/);
   assert.throws(() => runGadget('hackrva-router-bit-tray.js', { halfCount: Number.NaN }), /finite number/);
   assert.throws(() => runGadget('hackrva-dogbone-box.js', { clearance: 1.5 }), /self-intersecting/);
