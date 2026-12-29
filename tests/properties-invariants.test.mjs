@@ -220,7 +220,16 @@ test('property: duplicate words, conflicting modals, missing motion mode, and nu
   assert.equal(oCodeRes.summary.passed, false);
   assert.ok(oCodeRes.parsed.parseErrors.some((e) => e.reason === 'subroutine'));
 
-  for (const bareLine of ['X100 Y100 Z-50 F1000', 'I5 J5', 'R5']) {
+  for (const bareLine of [
+    'X100 Y100 Z-50 F1000',
+    'I5 J5',
+    'R5',
+    'G54 X100 Y100 Z-50',
+    'G17 X100 Z-50',
+    'G43 H1 Z-50',
+    'G4 P1 X10',
+    'G-28 Z-50',
+  ]) {
     const noMode = validateGcode(`G21 G90\nM3 S16000\n${bareLine}\nG0 Z5\nM5\nM30`, { machineId: 'avid-pro6096' });
     assert.equal(noMode.summary.passed, false, `expected missing-motion-mode for "${bareLine}"`);
     assert.equal(noMode.parsed.parseErrors[0]?.reason, 'missing-motion-mode');
