@@ -254,12 +254,12 @@ test('property: duplicate words, conflicting modals, missing motion mode, and nu
 
   for (const preamble of [
     'G28 G91 Z0.',
-    'G28 Z-200',
+    'G28 G90 Z50',
     'G28.1 Z0',
     'G30 Z0',
     'G30.1 Z0',
     'G53 Z0',
-    'G53 Z-200',
+    'G53 G0 Z0',
     'G92 X0 Y0 Z0',
     'G92.1 X0',
     'G10 L20 P1 X0 Y0 Z0',
@@ -294,7 +294,7 @@ test('property: duplicate words, conflicting modals, missing motion mode, and nu
   }
 });
 
-test('property: coordinate-frame shifts, unknown dotted codes, unmodeled modes, and multi-WCS programs fail closed', () => {
+test('property: coordinate-frame shifts, same-block non-modal codes, and G10 machine-origin writes fail closed', () => {
   const wrap = (body) => `G21 G90\nM3 S16000\nG0 Z5\n${body}\nM5\nM30`;
   const reasons = (res) => res.parsed.parseErrors.map((e) => e.reason);
 
@@ -315,14 +315,99 @@ test('property: coordinate-frame shifts, unknown dotted codes, unmodeled modes, 
     assert.ok(reasons(res).includes('coordinate-frame'));
   }
 
-  for (const block of ['G53 G0 Z-200', 'G53 Z-200', 'G28 Z-200', 'G30 G91 Z0', 'G53 G1 X500 Y500 F100']) {
-    const before = parseGcode(wrap('G0 X10 Y10'));
-    const after = parseGcode(wrap(`G0 X10 Y10\n${block}\nG90`));
-    assert.equal(after.moves.length, before.moves.length, `"${block}" fabricated a work-coordinate move`);
-    assert.deepEqual(after.bounds, before.bounds, `"${block}" changed work-coordinate bounds`);
-    const follow = parseGcode(wrap(`G0 X10 Y10\n${block}\nG90 G0 X11`));
-    assert.deepEqual(follow.moves.at(-1).from, { x: 10, y: 10, z: 5 }, `"${block}" overwrote the tracked position`);
+  for (const block of [
+    'G92 G28 X10', 'G28 G92 X10', 'G92 Z50 G53', 'G53 G92 Z50', 'G52 G53 X10 Y10', 'G10 G28 L2 P1 X10',
+    'G92 G28.1 X10', 'G28 G30 Z0', 'G53 G28 G91 Z0',
+  ]) {
+    for (const src of [wrap(block), `G21 G90\n${block}\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`]) {
+      const res = validateGcode(src, { machineId: 'avid-pro6096' });
+      assert.equal(res.summary.passed, false, `expected multi-code block "${block}" to fail closed`);
+      assert.ok(reasons(res).includes('coordinate-frame'), `expected coordinate-frame for "${block}"`);
+    }
   }
+
+  for (const block of ['G10 L2 P1 X0 Y0 Z0', 'G10 P1 X0 Y0 Z0', 'G10 L20 L2 P1 X0 Y0 Z0', 'G10 L1 P1 Z0', 'G10 L20.5 P1 X0']) {
+    const res = validateGcode(`G21 G90\n${block}\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`, { machineId: 'avid-pro6096' });
+    assert.equal(res.summary.passed, false, `expected "${block}" to fail closed`);
+    assert.ok(reasons(res).includes('coordinate-frame'), `expected coordinate-frame for "${block}"`);
+  }
+});
+
+test('property: G28/G30 waypoints are simulated as rapids and G53 machine moves fail closed unless they are safe retracts', () => {
+  const wrap = (body) => `G21 G90\nM3 S16000\nG0 Z5\n${body}\nM5\nM30`;
+  const lint = (src) => validateGcode(src, { machineId: 'avid-pro6096', thicknessMm: 18 });
+  const reasons = (res) => res.parsed.parseErrors.map((e) => e.reason);
+
+  for (const block of ['G28 Z-40', 'G28 X50 Y50 Z-40', 'G30 Z-40', 'G28 G91 Z-500', 'G30 G91 Z-6', 'G28 Z-200']) {
+    for (const src of [wrap(`G0 X10 Y10\n${block}`), `G21 G90\n${block}\nM3 S16000\nG0 Z5\nG0 X0 Y0\nG1 X10 F300\nM5\nM30`]) {
+      const res = lint(src);
+      assert.equal(res.summary.passed, false, `expected hazardous waypoint "${block}" to fail closed`);
+      assert.ok(issueIds(res).has('rapid-plunge'), `expected rapid-plunge for waypoint "${block}"`);
+      assert.ok(res.parsed.moves.some((m) => m.type === 'G0' && m.to.z < 0), `waypoint "${block}" was not simulated`);
+    }
+  }
+  const sideways = lint(wrap('G1 Z-3 F300\nG28 X50 Y50\nG0 Z5\nG0 X0 Y0'));
+  assert.ok(issueIds(sideways).has('rapid-into-stock'), 'G28 XY waypoint below stock top must raise rapid-into-stock');
+  const farWaypoint = validateGcode(wrap('G28 X900 Z5'), { machineId: 'xcarve' });
+  assert.ok(issueIds(farWaypoint).has('travel-exceeded'), 'G28 waypoint must count toward travel bounds');
+
+  for (const block of [
+    'G53 G0 Z-500', 'G53 G0 Z-150', 'G53 Z-200', 'G53 G0 Z-0.001', 'G53 G1 Z-40 F100', 'G53 G1 X300 F100',
+    'G53 G1 Z-50 F100', 'G53 G1 Z0 F100', 'G53 G2 X10 Y0 F100', 'G53 G0 X0 Y0', 'G53 G91 G0 Z0',
+    'M5\nG53 G3 Z0 F100',
+  ]) {
+    const res = lint(wrap(`${block}\nG90 G0 Z5`));
+    assert.equal(res.summary.passed, false, `expected "${block}" to fail closed`);
+    assert.ok(reasons(res).includes('coordinate-frame'), `expected coordinate-frame for "${block}"`);
+    assert.equal(res.parsed.moves.length, 2, `"${block}" must not be simulated as a work-coordinate move`);
+  }
+  const modalFeed = lint(wrap('G1 X10 F300\nG53 Z0\nG0 Z5'));
+  assert.ok(reasons(modalFeed).includes('coordinate-frame'), 'G53 under a modal G1 is a machine-coordinate feed move');
+
+  const staleZ = lint(wrap('G53 G0 Z-150\nG1 X300 F2000'));
+  assert.equal(staleZ.summary.passed, false);
+  for (const retract of ['G53 G0 Z0', 'G53 Z0', 'G28 G91 Z0.', 'G28 Z5', 'G30 G91 Z0', 'G28', 'G28.1 Z0', 'G30.1']) {
+    const cutAfter = lint(wrap(`${retract}\nG90\nG1 X300 F2000`));
+    assert.equal(cutAfter.summary.passed, false, `expected a cut after "${retract}" without re-establishing Z to fail closed`);
+    assert.ok(reasons(cutAfter).includes('unknown-position'), `expected unknown-position after "${retract}"`);
+    assert.equal(cutAfter.parsed.moves.some((m) => m.type === 'G1'), false, `cut after "${retract}" must not be simulated`);
+
+    const arcAfter = lint(wrap(`${retract}\nG90\nG2 X10 Y0 I5 J0 F300`));
+    assert.ok(reasons(arcAfter).includes('unknown-position'), `expected unknown-position for an arc after "${retract}"`);
+
+    const reestablished = lint(wrap(`G0 X0 Y0\nG1 Z-3 F300\nG1 X10\nG0 ${retract}\nG90 G0 X20 Y20\nG0 Z5\nG1 Z-3 F300\nG1 X30\nG0 Z5`));
+    assert.equal(reestablished.summary.passed, true, `expected "${retract}" then absolute G0 to pass, got ${JSON.stringify(reestablished.issues)}`);
+  }
+  const incrementalAfter = lint(wrap('G53 G0 Z0\nG91 G0 Z-10\nG90'));
+  assert.ok(reasons(incrementalAfter).includes('unknown-position'), 'incremental move from an unknown axis must fail closed');
+  const zeroIncrement = lint(wrap('G53 G0 Z0\nG91 G0 Z0\nG90 G1 X10 F300'));
+  assert.ok(reasons(zeroIncrement).includes('unknown-position'), 'a zero incremental move must not re-establish an unknown axis');
+  assert.equal(parseGcode(wrap('G28.1 Z-40\nG30.1 Z-40')).moves.length, 1, 'G28.1/G30.1 store a reference and must not be simulated as moves');
+  const homedXy = lint(wrap('M5\nG53 G0 X0 Y0\nM3 S16000\nG1 Z-3 F300'));
+  assert.ok(reasons(homedXy).includes('unknown-position'), 'a plunge at unknown X/Y must fail closed');
+
+  const before = parseGcode(wrap('G0 X10 Y10\nG1 Z-3 F300'));
+  const after = parseGcode(wrap('G0 X10 Y10\nG1 Z-3 F300\nG53 G0 Z0\nG0 X20'));
+  assert.deepEqual(before.moves.at(-1).to, { x: 10, y: 10, z: -3 });
+  assert.deepEqual(after.moves[before.moves.length - 1].to, { x: 10, y: 10, z: -3 }, 'earlier moves must keep their own end point');
+  assert.deepEqual(after.moves.at(-1).from, { x: 10, y: 10, z: 5 }, 'a rapid after a Z retract runs at the highest Z seen, not the stale cut depth');
+  assert.equal(after.bounds.maxZ, before.bounds.maxZ, 'machine-coordinate retracts must not widen work bounds');
+
+  for (const program of [
+    'G21 G90\nG28 G91 Z0.\nG90\nM3 S16000\nG0 X0 Y0\nG0 Z5\nG1 Z-3 F300\nG1 X10\nG0 Z5\nM5\nG28 G91 Z0.\nG90\nG28 G91 X0. Y0.\nG90\nM30',
+    'G21 G90\nG53 G0 Z0\nM3 S16000\nG0 X0 Y0\nG0 Z5\nG1 Z-3 F300\nG1 X10\nG53 G0 Z0\nM5\nG53 G0 X0 Y0\nM30',
+    'G21 G90\nG53 Z0\nM3 S16000\nG0 X0 Y0 Z5\nG1 Z-3 F300\nG1 X10\nG0 Z5\nG53 G0 Z0\nG0 X0 Y0\nM5\nM30',
+    'G21 G90\nG28 G90 Z50\nM3 S16000\nG0 X0 Y0\nG0 Z5\nG1 Z-3 F300\nG0 Z5\nM5\nG30 G91 Z0\nM30',
+  ]) {
+    const res = lint(program);
+    assert.equal(res.summary.passed, true, `expected post-processor header/footer to pass, got ${JSON.stringify(res.issues)}`);
+    assert.equal(res.summary.warnings, 0);
+  }
+});
+
+test('property: unknown dotted codes, unmodeled modes, and multi-WCS programs fail closed', () => {
+  const wrap = (body) => `G21 G90\nM3 S16000\nG0 Z5\n${body}\nM5\nM30`;
+  const reasons = (res) => res.parsed.parseErrors.map((e) => e.reason);
 
   for (const block of ['G53.9 Z-500', 'G28.5 Z0', 'G92.4 X0', 'G10.1 X0', 'G52.2 X0', 'G30.2 Z0', 'G55.5', 'G59.9']) {
     for (const src of [wrap(block), `G21 G90\n${block}\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`]) {
@@ -375,7 +460,20 @@ test('property: coordinate-frame shifts, unknown dotted codes, unmodeled modes, 
   assert.equal(extendedSame.summary.passed, true);
   assert.equal(multiWcs('G21 G90 G54.1 P300\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30').summary.passed, true);
 
-  for (const badP of ['G54.1', 'G54.1 P0', 'G54.1 P1.5', 'G54.1 P-1', 'G54.1 P301', 'G54.1 P1 P2']) {
+  const legacySwitch = multiWcs('G21 G90 G59 P7\nM3 S16000\nG0 Z5\nG1 X10 F300\nG59 P8\nG1 X20\nM5\nM30');
+  assert.deepEqual(legacySwitch.parsed.workOffsets, ['G59 P7', 'G59 P8']);
+  assert.equal(legacySwitch.summary.passed, false);
+  const legacyVsPlain = multiWcs('G21 G90 G59\nM3 S16000\nG0 Z5\nG1 X10 F300\nG59 P7\nG1 X20\nM5\nM30');
+  assert.deepEqual(legacyVsPlain.parsed.workOffsets, ['G59', 'G59 P7']);
+  assert.equal(legacyVsPlain.summary.passed, false);
+  const legacySame = multiWcs('G21 G90 G59 P7\nM3 S16000\nG0 Z5\nG1 X10 F300\nG59 P7\nG1 X20\nM5\nM30');
+  assert.deepEqual(legacySame.parsed.workOffsets, ['G59 P7']);
+  assert.equal(legacySame.summary.passed, true);
+
+  for (const badP of [
+    'G54.1', 'G54.1 P0', 'G54.1 P1.5', 'G54.1 P-1', 'G54.1 P301', 'G54.1 P1 P2',
+    'G59 P0', 'G59 P7.5', 'G59 P301', 'G59 P7 P8', 'G54 P1', 'G55 P2', 'G59.1 P1',
+  ]) {
     const res = multiWcs(`G21 G90 ${badP}\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`);
     assert.equal(res.summary.passed, false, `expected "${badP}" to fail closed`);
     assert.ok(reasons(res).includes('invalid-work-offset'), `expected invalid-work-offset for "${badP}"`);
@@ -397,13 +495,18 @@ test('property: explicitly supplied invalid setup options raise invalid-setup wh
     { safeZMm: Infinity },
     { safeZMm: -1 },
     { safeZMm: null },
+    { thicknessMm: Object.create(null) },
+    { spoilboardAllowanceMm: Object.create(null) },
+    { safeZMm: Object.create(null) },
+    { thicknessMm: { toString() { throw new Error('hostile'); } } },
+    { safeZMm: Symbol('z') },
     { thicknessMm: 1e308, spoilboardAllowanceMm: 1e308 },
     { zZero: 'spoilboard', thicknessMm: 1e308, safeZMm: 1e308 },
   ];
   for (const extra of invalidCases) {
     const res = validateGcode(src, { machineId: 'avid-pro6096', ...extra });
     const setup = res.issues.filter((i) => i.id === 'invalid-setup');
-    assert.equal(setup.length, 1, `expected one invalid-setup issue for ${JSON.stringify(extra)}`);
+    assert.equal(setup.length, 1, `expected one invalid-setup issue for options with keys ${Object.keys(extra)}`);
     assert.equal(setup[0].severity, 'error');
     assert.equal(res.summary.passed, false);
     assert.ok(Number.isFinite(res.maxCutDepthLimitMm) && Number.isFinite(res.stockTopMm) && Number.isFinite(res.stockBottomMm));

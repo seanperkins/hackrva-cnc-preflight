@@ -22,7 +22,7 @@ export function validateGcode(source, options = {}) {
   const readSetupMm = (key, fallback, minExclusive) => {
     const value = opts[key];
     if (typeof value === 'number' && Number.isFinite(value) && (minExclusive ? value > 0 : value >= 0)) return value;
-    if (value !== undefined) invalidSetup.push(`${key} (${String(value)})`);
+    if (value !== undefined) invalidSetup.push(`${key} (${typeof value === 'number' ? value : typeof value})`);
     return fallback;
   };
   let thicknessMm = readSetupMm('thicknessMm', DEFAULT_THICKNESS_MM, true);

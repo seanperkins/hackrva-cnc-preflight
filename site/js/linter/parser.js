@@ -33,6 +33,7 @@ const WORK_OFFSET_CODES = new Set([
   'G54', 'G55', 'G56', 'G57', 'G58', 'G59', 'G59.1', 'G59.2', 'G59.3',
 ]);
 const DEFAULT_WORK_OFFSET = 'G54';
+const AXES = Object.freeze(['x', 'y', 'z']);
 const MAX_EXTENDED_WORK_OFFSET = 300;
 const UNHANDLED_AXIS_LETTERS = new Set(['A', 'B', 'C', 'U', 'V', 'W', 'E']);
 
@@ -373,6 +374,7 @@ export function parseGcode(source, options = {}) {
   const spindleEvents = [];
   const programEndLines = [];
   const workOffsets = new Set();
+  const unknownAxes = new Set();
   const bounds = emptyBounds();
   const cutBounds = emptyBounds();
 
@@ -428,9 +430,10 @@ export function parseGcode(source, options = {}) {
     let sawToolChange = false;
     let sawToolNumber = null;
     let sawUnmodeledCode = false;
-    let nonModalAxisCode = null;
-    let sawExtendedWorkOffset = false;
+    const nonModalCodes = [];
+    const blockWorkOffsets = [];
     const pWords = [];
+    const lWords = [];
     let sawFeedWord = false;
     let sawSpeedWord = false;
     let blockUnitsCode = null;
@@ -499,7 +502,7 @@ export function parseGcode(source, options = {}) {
           });
         }
         if (NON_MODAL_AXIS_CODES.has(code)) {
-          nonModalAxisCode = code;
+          nonModalCodes.push(code);
         } else if (NON_MODAL_FAMILY_RE.test(code) || (w.value > 54 && w.value < 60 && code !== 'G54.1' && !WORK_OFFSET_CODES.has(code))) {
           sawUnmodeledCode = true;
           parseErrors.push({
@@ -524,10 +527,8 @@ export function parseGcode(source, options = {}) {
         } else if (code === 'G17' || code === 'G18' || code === 'G19') {
           blockPlaneCode = recordModalGroup(blockPlaneCode, code, 'plane');
           state.plane = code === 'G17' ? 'XY' : code === 'G18' ? 'XZ' : 'YZ';
-        } else if (WORK_OFFSET_CODES.has(code)) {
-          workOffsets.add(code);
-        } else if (code === 'G54.1') {
-          sawExtendedWorkOffset = true;
+        } else if (WORK_OFFSET_CODES.has(code) || code === 'G54.1') {
+          blockWorkOffsets.push(code);
         } else if (code === 'G0' || code === 'G1' || code === 'G2' || code === 'G3') {
           blockMotionCode = recordModalGroup(blockMotionCode, code, 'motion mode');
           state.motionMode = code;
@@ -579,6 +580,8 @@ export function parseGcode(source, options = {}) {
         }
       } else if (w.letter === 'P') {
         pWords.push(w.value);
+      } else if (w.letter === 'L') {
+        lWords.push(w.value);
       } else if (w.letter === 'T') {
         sawToolNumber = Math.round(w.value);
         state.tool = sawToolNumber;
@@ -627,38 +630,62 @@ export function parseGcode(source, options = {}) {
     const isModalArc = (state.motionMode === 'G2' || state.motionMode === 'G3') && hasArcParam;
     const shouldMove = hasAxis || isModalArc;
 
-    if (sawExtendedWorkOffset) {
-      const p = pWords.length === 1 ? pWords[0] : null;
-      if (Number.isInteger(p) && p >= 1 && p <= MAX_EXTENDED_WORK_OFFSET) {
-        workOffsets.add(`G54.1 P${p}`);
+    const selectorP = pWords.length === 1 ? pWords[0] : null;
+    const selectorPValid = Number.isInteger(selectorP) && selectorP >= 1 && selectorP <= MAX_EXTENDED_WORK_OFFSET;
+    for (const code of blockWorkOffsets) {
+      const takesP = code === 'G54.1' || code === 'G59';
+      if (code !== 'G54.1' && pWords.length === 0) {
+        workOffsets.add(code);
+      } else if (takesP && selectorPValid) {
+        workOffsets.add(`${code} P${selectorP}`);
       } else {
         parseErrors.push({
           line: lineNum,
           reason: 'invalid-work-offset',
-          message: `G54.1 needs exactly one integer P word from 1 to ${MAX_EXTENDED_WORK_OFFSET} to select an extended work offset.`,
+          message: takesP
+            ? `${code} needs exactly one integer P word from 1 to ${MAX_EXTENDED_WORK_OFFSET} to select a work offset.`
+            : `${code} does not take a P word, so the selected work offset is ambiguous.`,
         });
       }
     }
 
-    if (nonModalAxisCode) {
-      if (hasArcParam) {
-        parseErrors.push({
-          line: lineNum,
-          reason: 'coordinate-frame',
-          message: `${nonModalAxisCode} block carries I/J/K/R words, which cannot be statically verified.`,
-        });
-      } else if (FRAME_SHIFT_CODES.has(nonModalAxisCode)) {
-        const shifted = ['x', 'y', 'z'].some((axis) => axis in axisUpdates && axisUpdates[axis] !== 0);
-        if (shifted || hasMoved) {
-          parseErrors.push({
-            line: lineNum,
-            reason: 'coordinate-frame',
-            message: shifted
-              ? `${nonModalAxisCode} with a non-zero axis value shifts the work coordinate frame, so later moves cannot be checked against the stock setup.`
-              : `${nonModalAxisCode} after motion re-zeroes the work coordinate frame mid-program, so later moves cannot be checked against the stock setup.`,
-          });
-        }
+    const frameError = (message) => parseErrors.push({ line: lineNum, reason: 'coordinate-frame', message });
+    const namedAxes = AXES.filter((axis) => axis in axisUpdates);
+    const nonModalCode = nonModalCodes[0];
+    let rapidWaypoint = false;
+    let homedAxes = [];
+
+    if (nonModalCodes.length > 1) {
+      frameError(`Multiple non-modal axis codes (${nonModalCodes.join(', ')}) in the same block cannot be statically verified.`);
+    } else if (nonModalCode && hasArcParam) {
+      frameError(`${nonModalCode} block carries I/J/K/R words, which cannot be statically verified.`);
+    } else if (FRAME_SHIFT_CODES.has(nonModalCode)) {
+      const shifted = namedAxes.some((axis) => axisUpdates[axis] !== 0);
+      const setsMachineOrigin = nonModalCode === 'G10' && !(lWords.length === 1 && lWords[0] === 20);
+      if (setsMachineOrigin) {
+        frameError('G10 without a single L20 word writes a work offset in machine coordinates, so later moves cannot be checked against the stock setup.');
+      } else if (shifted) {
+        frameError(`${nonModalCode} with a non-zero axis value shifts the work coordinate frame, so later moves cannot be checked against the stock setup.`);
+      } else if (hasMoved) {
+        frameError(`${nonModalCode} after motion re-zeroes the work coordinate frame mid-program, so later moves cannot be checked against the stock setup.`);
       }
+    } else if (nonModalCode === 'G53') {
+      const cutting = hasAxis && state.motionMode !== null && state.motionMode !== 'G0';
+      if (cutting) {
+        frameError(`G53 machine-coordinate move in ${state.motionMode} feed mode cannot be checked against the stock setup.`);
+      } else if (hasAxis && state.distanceMode === 'incremental') {
+        frameError('G53 machine-coordinate move in G91 incremental mode cannot be statically verified.');
+      } else if (axisUpdates.z < 0) {
+        frameError('G53 move to a machine Z below 0 cannot be checked against the stock setup.');
+      } else if (state.spindleOn && ('x' in axisUpdates || 'y' in axisUpdates)) {
+        frameError('G53 machine-coordinate X/Y move with the spindle running cannot be checked against the stock setup.');
+      } else {
+        homedAxes = namedAxes;
+      }
+    } else if (nonModalCode) {
+      const isWaypointMove = nonModalCode === 'G28' || nonModalCode === 'G30';
+      rapidWaypoint = isWaypointMove && namedAxes.some((axis) => state.distanceMode === 'absolute' || axisUpdates[axis] !== 0);
+      homedAxes = namedAxes.length > 0 ? namedAxes : AXES;
     } else if ((hasAxis || hasArcParam) && !state.motionMode && !sawUnmodeledCode) {
       parseErrors.push({
         line: lineNum,
@@ -667,31 +694,46 @@ export function parseGcode(source, options = {}) {
       });
     }
 
-    if (shouldMove && state.motionMode && !sawUnmodeledCode && !nonModalAxisCode) {
+    const type = rapidWaypoint ? 'G0' : state.motionMode;
+    if (rapidWaypoint || (shouldMove && type && !sawUnmodeledCode && !nonModalCode)) {
+      if (unknownAxes.size > 0) {
+        const incrementalFromUnknown = state.distanceMode === 'incremental'
+          && namedAxes.some((axis) => unknownAxes.has(axis) && axisUpdates[axis] !== 0);
+        if (type !== 'G0' || incrementalFromUnknown) {
+          parseErrors.push({
+            line: lineNum,
+            reason: 'unknown-position',
+            message: `${type} move starts from an unknown ${Array.from(unknownAxes).join('/').toUpperCase()} position after a G28/G30/G53 machine move; re-establish it with an absolute G0 first.`,
+          });
+          unknownAxes.clear();
+          continue;
+        }
+        if (unknownAxes.has('z')) state.pos = { ...state.pos, z: Math.max(state.pos.z, bounds.maxZ) };
+        if (state.distanceMode === 'absolute') {
+          for (const axis of namedAxes) unknownAxes.delete(axis);
+        }
+      }
       const from = { ...state.pos };
       const to = { ...state.pos };
       let coordOverflow = false;
 
-      for (const axis of ['x', 'y', 'z']) {
-        if (axis in axisUpdates) {
-          const valMm = toMm(axisUpdates[axis], activeUnits);
-          const target = state.distanceMode === 'incremental' ? from[axis] + valMm : valMm;
-          if (!Number.isFinite(valMm) || !Number.isFinite(target)) {
-            coordOverflow = true;
-            parseErrors.push({
-              line: lineNum,
-              reason: 'numeric-overflow',
-              message: `Axis ${axis.toUpperCase()} coordinate overflows finite numeric range.`,
-            });
-          } else {
-            to[axis] = target;
-          }
+      for (const axis of namedAxes) {
+        const valMm = toMm(axisUpdates[axis], activeUnits);
+        const target = state.distanceMode === 'incremental' ? from[axis] + valMm : valMm;
+        if (!Number.isFinite(valMm) || !Number.isFinite(target)) {
+          coordOverflow = true;
+          parseErrors.push({
+            line: lineNum,
+            reason: 'numeric-overflow',
+            message: `Axis ${axis.toUpperCase()} coordinate overflows finite numeric range.`,
+          });
+        } else {
+          to[axis] = target;
         }
       }
 
       if (coordOverflow) continue;
 
-      const type = state.motionMode;
       let points = [[from.x, from.y, from.z], [to.x, to.y, to.z]];
       let boundsPts = points;
       let lengthMm = dist3D(from, to);
@@ -802,6 +844,8 @@ export function parseGcode(source, options = {}) {
         }
       }
     }
+
+    for (const axis of homedAxes) unknownAxes.add(axis);
   }
 
   return {
