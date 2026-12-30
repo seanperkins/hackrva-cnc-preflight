@@ -7,7 +7,7 @@ export function el(tag, attrs = null, ...children) {
         node.className = value;
       } else if (key === 'textContent') {
         node.textContent = String(value);
-      } else if (key.startsWith('on')) {
+      } else if (key.toLowerCase().startsWith('on')) {
         if (typeof value === 'function') {
           node.addEventListener(key.slice(2).toLowerCase(), value);
         }

@@ -27,6 +27,12 @@ export const GRBL_UNSUPPORTED_CODES = Object.freeze([
   'G41',
   'G42',
   'G43',
+  'G52',
+  'G54.1',
+  'G59 P',
+  'G59.1',
+  'G59.2',
+  'G59.3',
   'G81',
   'G82',
   'G83',
@@ -83,10 +89,16 @@ export function getMachineList() {
 }
 
 export function resolveMachine(machineId, overrides = {}) {
-  const base = MACHINES[machineId] ?? MACHINES['avid-pro6096'];
-  const variantKey = overrides.variant && base.variants?.[overrides.variant]
-    ? overrides.variant
-    : base.defaultVariant;
+  const safeOverrides = overrides && typeof overrides === 'object' ? overrides : {};
+  const base = typeof machineId === 'string' && Object.hasOwn(MACHINES, machineId)
+    ? MACHINES[machineId]
+    : MACHINES['avid-pro6096'];
+  const variantKey =
+    typeof safeOverrides.variant === 'string' &&
+    base.variants &&
+    Object.hasOwn(base.variants, safeOverrides.variant)
+      ? safeOverrides.variant
+      : base.defaultVariant;
   const variant = variantKey ? base.variants?.[variantKey] : null;
 
   const baseTravel = variant
@@ -96,9 +108,9 @@ export function resolveMachine(machineId, overrides = {}) {
   return {
     ...base,
     travelMm: baseTravel,
-    rpmMin: finiteOr(overrides.rpmMin, base.rpmMin),
-    rpmMax: finiteOr(overrides.rpmMax, base.rpmMax),
-    maxPlungeMmMin: finiteOr(overrides.maxPlungeMmMin, base.maxPlungeMmMin),
+    rpmMin: finiteOr(safeOverrides.rpmMin, base.rpmMin),
+    rpmMax: finiteOr(safeOverrides.rpmMax, base.rpmMax),
+    maxPlungeMmMin: finiteOr(safeOverrides.maxPlungeMmMin, base.maxPlungeMmMin),
   };
 }
 

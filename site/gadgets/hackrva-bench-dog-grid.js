@@ -11,37 +11,60 @@
 (function () {
   "use strict";
   var p = loftline.params;
-  var boardW = p.boardWidth > 0 ? p.boardWidth : 24 * loftline.inch;
-  var boardH = p.boardHeight > 0 ? p.boardHeight : 24 * loftline.inch;
-  var holeD = p.holeDiameter > 0 ? p.holeDiameter : 0.75 * loftline.inch;
-  var pitch = p.pitch > holeD ? p.pitch : 4 * loftline.inch;
-  var margin = p.margin >= 0 ? p.margin : 2 * loftline.inch;
-  var depth = loftline.material.thickness > 0 ? loftline.material.thickness : 0.75 * loftline.inch;
+  function finiteVal(val, fallback, label) {
+    if (val === undefined || val === null || val === "") return fallback;
+    if (typeof val !== "number" || !Number.isFinite(val)) {
+      throw new Error(label + " must be a finite number.");
+    }
+    return val;
+  }
+  var rawW = finiteVal(p.boardWidth, 24 * loftline.inch, "Board width");
+  var rawH = finiteVal(p.boardHeight, 24 * loftline.inch, "Board height");
+  var rawHoleD = finiteVal(p.holeDiameter, 0.75 * loftline.inch, "Dog hole diameter");
+  var rawPitch = finiteVal(p.pitch, 4 * loftline.inch, "Hole spacing (pitch)");
+  var rawMargin = finiteVal(p.margin, 2 * loftline.inch, "Edge margin");
+  var boardW = rawW > 0 ? rawW : 24 * loftline.inch;
+  var boardH = rawH > 0 ? rawH : 24 * loftline.inch;
+  var holeD = rawHoleD > 0 ? rawHoleD : 0.75 * loftline.inch;
+  if (rawPitch > 0 && rawPitch <= holeD) {
+    throw new Error("Hole pitch must be greater than dog hole diameter so holes do not overlap.");
+  }
+  var pitch = rawPitch > holeD ? rawPitch : Math.max(4 * loftline.inch, holeD * 1.5);
+  var margin = rawMargin >= 0 ? rawMargin : 2 * loftline.inch;
+  var stockT = loftline.material.thickness;
+  if (stockT !== undefined && stockT !== null && !Number.isFinite(stockT)) {
+    throw new Error("Material thickness must be a finite number.");
+  }
+  var depth = stockT > 0 ? stockT : 0.75 * loftline.inch;
   if (margin + 1e-9 < holeD / 2) {
     throw new Error("Edge margin must be at least half the dog hole diameter.");
   }
-  if (boardW + 1e-9 < margin * 2 || boardH + 1e-9 < margin * 2) {
+  if (!Number.isFinite(margin * 2) || boardW + 1e-9 < margin * 2 || boardH + 1e-9 < margin * 2) {
     throw new Error("Board dimensions must be at least twice the edge margin.");
   }
-
-  loftline.layer("CUT_OUTSIDE", "#0EA5E9");
-  loftline.layer("DRILL", "#10B981");
 
   var usableW = Math.max(0, boardW - margin * 2);
   var usableH = Math.max(0, boardH - margin * 2);
   var cols = Math.max(1, Math.floor(usableW / pitch + 1e-9) + 1);
   var rows = Math.max(1, Math.floor(usableH / pitch + 1e-9) + 1);
-  if (cols * rows > 1600) {
+  if (!Number.isFinite(cols * rows) || cols * rows > 1600) {
     throw new Error("Bench dog grid exceeds the 1600-hole safety limit (" + (cols * rows) + " holes).");
   }
+
+  var startX = (boardW - (cols - 1) * pitch) / 2;
+  var startY = (boardH - (rows - 1) * pitch) / 2;
+  var radius = holeD / 2;
+  if (!Number.isFinite(pitch) || !Number.isFinite(startX) || !Number.isFinite(startY)) {
+    throw new Error("Bench dog grid spacing overflowed finite bounds.");
+  }
+
+  loftline.layer("CUT_OUTSIDE", "#0EA5E9");
+  loftline.layer("DRILL", "#10B981");
 
   var boardId = loftline.rectangle(0, 0, boardW, boardH, {
     layer: "CUT_OUTSIDE",
     name: "Bench Dog Board",
   });
-  var startX = (boardW - (cols - 1) * pitch) / 2;
-  var startY = (boardH - (rows - 1) * pitch) / 2;
-  var radius = holeD / 2;
 
   var holeIds = [];
   for (var r = 0; r < rows; r++) {

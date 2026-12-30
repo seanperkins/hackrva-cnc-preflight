@@ -12,16 +12,29 @@
   "use strict";
   var p = loftline.params;
   var inch = loftline.inch;
-  var clearance = p.clearance >= 0 ? p.clearance : 0.02 * inch;
-  var margin = p.margin >= 0.2 * inch ? p.margin : 0.75 * inch;
-  var stockT = loftline.material.thickness > 0 ? loftline.material.thickness : 0.75 * inch;
+  function finiteVal(val, fallback, label) {
+    if (val === undefined || val === null || val === "") return fallback;
+    if (typeof val !== "number" || !Number.isFinite(val)) {
+      throw new Error(label + " must be a finite number.");
+    }
+    return val;
+  }
+  var rawClearance = finiteVal(p.clearance, 0.02 * inch, "Hole clearance");
+  var rawMargin = finiteVal(p.margin, 0.75 * inch, "Tray border margin");
+  var clearance = rawClearance >= 0 ? rawClearance : 0.02 * inch;
+  var margin = rawMargin >= 0.2 * inch ? rawMargin : 0.75 * inch;
+  var rawStockT = loftline.material.thickness;
+  if (rawStockT !== undefined && rawStockT !== null && !Number.isFinite(rawStockT)) {
+    throw new Error("Material thickness must be a finite number.");
+  }
+  var stockT = rawStockT > 0 ? rawStockT : 0.75 * inch;
   var pocketDepth = Math.min(stockT * 0.72, 0.5 * inch);
 
   var specs = [
-    { label: '1/2" Bit', count: Math.max(0, Math.floor(p.halfCount)), dia: 0.5 * inch + clearance, pitch: 1.15 * inch, layer: "DRILL" },
-    { label: '1/4" Bit', count: Math.max(0, Math.floor(p.quarterCount)), dia: 0.25 * inch + clearance, pitch: 0.85 * inch, layer: "DRILL" },
-    { label: '1/8" Bit', count: Math.max(0, Math.floor(p.eighthCount)), dia: 0.125 * inch + clearance, pitch: 0.75 * inch, layer: "DRILL" },
-    { label: "ER20 Collet", count: Math.max(0, Math.floor(p.er20Count)), dia: 1.02 * inch + clearance, pitch: 1.65 * inch, layer: "POCKET" },
+    { label: '1/2" Bit', count: Math.max(0, Math.floor(finiteVal(p.halfCount, 6, '1/2" Bit count'))), dia: 0.5 * inch + clearance, pitch: 1.15 * inch, layer: "DRILL" },
+    { label: '1/4" Bit', count: Math.max(0, Math.floor(finiteVal(p.quarterCount, 8, '1/4" Bit count'))), dia: 0.25 * inch + clearance, pitch: 0.85 * inch, layer: "DRILL" },
+    { label: '1/8" Bit', count: Math.max(0, Math.floor(finiteVal(p.eighthCount, 8, '1/8" Bit count'))), dia: 0.125 * inch + clearance, pitch: 0.75 * inch, layer: "DRILL" },
+    { label: "ER20 Collet", count: Math.max(0, Math.floor(finiteVal(p.er20Count, 4, "ER20 Collet count"))), dia: 1.02 * inch + clearance, pitch: 1.65 * inch, layer: "POCKET" },
   ];
 
   var rows = [];
@@ -29,6 +42,9 @@
   for (var i = 0; i < specs.length; i++) {
     if (specs[i].count > 200) {
       throw new Error(specs[i].label + " count exceeds the 200-hole per row limit.");
+    }
+    if (specs[i].count > 1 && specs[i].dia >= specs[i].pitch - 1e-6) {
+      throw new Error(specs[i].label + " holes overlap at current clearance. Reduce hole clearance.");
     }
     totalHoles += specs[i].count;
     if (specs[i].count > 0) rows.push(specs[i]);
@@ -51,6 +67,9 @@
 
   var trayW = maxSpan + margin * 2;
   var trayH = sumDia + (rows.length - 1) * rowGap + margin * 2;
+  if (!Number.isFinite(trayW) || !Number.isFinite(trayH)) {
+    throw new Error("Tray dimensions overflowed finite bounds.");
+  }
 
   loftline.layer("CUT_OUTSIDE", "#0EA5E9");
   loftline.layer("DRILL", "#10B981");

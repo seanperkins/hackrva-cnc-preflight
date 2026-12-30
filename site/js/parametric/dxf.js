@@ -31,11 +31,14 @@ function sanitizeLayerName(name) {
 
 function layerMeta(name) {
   const safeName = sanitizeLayerName(name);
-  const preset = LAYER_COLORS[safeName] ?? { aci: 7, hex: '#38bdf8' };
+  const preset = Object.hasOwn(LAYER_COLORS, safeName)
+    ? LAYER_COLORS[safeName]
+    : { aci: 7, hex: '#38bdf8' };
   return { name: safeName, aci: preset.aci, hex: preset.hex };
 }
 
 function computeDrawingBounds(drawing) {
+  const units = drawing.units === 'inch' ? 'inch' : 'mm';
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
@@ -53,6 +56,9 @@ function computeDrawingBounds(drawing) {
   for (const ent of drawing.entities) {
     if (ent.type === 'circle') {
       const r = assertFinite(ent.r, 'circle radius');
+      if (r <= 0 || Number(fmtNum(r, units)) <= 0) {
+        throw new Error(`Circle radius must be positive at export precision, got ${r}`);
+      }
       expand(ent.cx - r, ent.cy - r);
       expand(ent.cx + r, ent.cy + r);
     } else if (ent.type === 'polyline') {
@@ -135,14 +141,12 @@ export function toDxfR12(drawing) {
   for (const ent of drawing.entities) {
     const layer = sanitizeLayerName(ent.layer || 'CUT_OUTSIDE');
     if (ent.type === 'circle') {
-      const r = assertFinite(ent.r, 'circle radius');
-      if (r <= 0) throw new Error(`Circle radius must be positive, got ${r}`);
       push(0, 'CIRCLE');
       push(8, layer);
       push(10, fmtNum(ent.cx, units));
       push(20, fmtNum(ent.cy, units));
       push(30, fmtNum(0, units));
-      push(40, fmtNum(r, units));
+      push(40, fmtNum(ent.r, units));
     } else if (ent.type === 'polyline') {
       if (!Array.isArray(ent.points) || ent.points.length < 2) continue;
       push(0, 'POLYLINE');

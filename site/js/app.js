@@ -108,6 +108,14 @@ function parsePositiveInput(id, label, { allowZero = false } = {}) {
   return n;
 }
 
+function toFiniteMm(value, units, label) {
+  const mm = toMm(value, units);
+  if (!Number.isFinite(mm)) {
+    throw new Error(`${label} exceeds finite numeric range.`);
+  }
+  return mm;
+}
+
 function readLintOptions() {
   const units = $('setup-units').value === 'inch' ? 'inch' : 'mm';
   const machineId = $('machine-select').value;
@@ -122,16 +130,24 @@ function readLintOptions() {
     throw new Error('RPM min cannot exceed RPM max.');
   }
 
+  const thicknessMm = toFiniteMm(thickness, units, 'Stock thickness');
+  const safeZMm = toFiniteMm(safeZ, units, 'Safe Z clearance');
+  const spoilboardAllowanceMm = toFiniteMm(spoilboardAllow, units, 'Spoilboard allowance');
+  const maxPlungeMmMin = toFiniteMm(maxPlunge, units, 'Max plunge rate');
+  if (!Number.isFinite(thicknessMm + spoilboardAllowanceMm) || !Number.isFinite(thicknessMm + safeZMm)) {
+    throw new Error('Combined stock and clearance values exceed finite numeric range.');
+  }
+
   return {
     machineId,
     defaultUnits: units,
     zZero: $('z-zero').value === 'spoilboard' ? 'spoilboard' : 'top',
-    thicknessMm: toMm(thickness, units),
-    safeZMm: toMm(safeZ, units),
-    spoilboardAllowanceMm: toMm(spoilboardAllow, units),
+    thicknessMm,
+    safeZMm,
+    spoilboardAllowanceMm,
     machineOverrides: {
       variant,
-      maxPlungeMmMin: toMm(maxPlunge, units),
+      maxPlungeMmMin,
       rpmMin,
       rpmMax,
     },
