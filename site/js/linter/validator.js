@@ -2,6 +2,7 @@ import { formatFeed, formatLength, resolveMachine } from './machines.js';
 import { parseGcode } from './parser.js';
 
 const TOL_MM = 0.02;
+const DEFAULT_THICKNESS_MM = 19.05; // 3/4" plywood
 
 function addIssue(issues, { id, severity, line, moveIndex = null, message, fix }) {
   issues.push({ id, severity, line, moveIndex, message, fix });
@@ -17,33 +18,47 @@ export function validateGcode(source, options = {}) {
 
   const units = parsed.detectedUnits;
   const zZero = opts.zZero === 'spoilboard' ? 'spoilboard' : 'top';
-  let thicknessMm = typeof opts.thicknessMm === 'number' && Number.isFinite(opts.thicknessMm) && opts.thicknessMm > 0
-    ? opts.thicknessMm
-    : 19.05; // 3/4" default plywood
-  let spoilboardAllowanceMm = typeof opts.spoilboardAllowanceMm === 'number' && Number.isFinite(opts.spoilboardAllowanceMm) && opts.spoilboardAllowanceMm >= 0
-    ? opts.spoilboardAllowanceMm
-    : machine.defaultSpoilboardAllowanceMm;
-  let safeZMm = typeof opts.safeZMm === 'number' && Number.isFinite(opts.safeZMm) && opts.safeZMm >= 0
-    ? opts.safeZMm
-    : machine.defaultSafeZMm;
+  const invalidSetup = [];
+  const readSetupMm = (key, fallback, minExclusive) => {
+    const value = opts[key];
+    if (typeof value === 'number' && Number.isFinite(value) && (minExclusive ? value > 0 : value >= 0)) return value;
+    if (value !== undefined) invalidSetup.push(`${key} (${String(value)})`);
+    return fallback;
+  };
+  let thicknessMm = readSetupMm('thicknessMm', DEFAULT_THICKNESS_MM, true);
+  let spoilboardAllowanceMm = readSetupMm('spoilboardAllowanceMm', machine.defaultSpoilboardAllowanceMm, false);
+  let safeZMm = readSetupMm('safeZMm', machine.defaultSafeZMm, false);
 
   let stockTopMm = zZero === 'spoilboard' ? thicknessMm : 0;
   let stockBottomMm = zZero === 'spoilboard' ? 0 : -thicknessMm;
   let maxCutDepthLimitMm = stockBottomMm - spoilboardAllowanceMm;
   let safeClearZMm = stockTopMm + safeZMm;
   if (!Number.isFinite(maxCutDepthLimitMm)) {
-    thicknessMm = 19.05;
+    invalidSetup.push('thicknessMm + spoilboardAllowanceMm (overflow)');
+    thicknessMm = DEFAULT_THICKNESS_MM;
     spoilboardAllowanceMm = machine.defaultSpoilboardAllowanceMm;
     stockTopMm = zZero === 'spoilboard' ? thicknessMm : 0;
     stockBottomMm = zZero === 'spoilboard' ? 0 : -thicknessMm;
     maxCutDepthLimitMm = stockBottomMm - spoilboardAllowanceMm;
+    safeClearZMm = stockTopMm + safeZMm;
   }
   if (!Number.isFinite(safeClearZMm)) {
+    invalidSetup.push('thicknessMm + safeZMm (overflow)');
     safeZMm = machine.defaultSafeZMm;
     safeClearZMm = stockTopMm + safeZMm;
   }
 
   const issues = [];
+
+  if (invalidSetup.length > 0) {
+    addIssue(issues, {
+      id: 'invalid-setup',
+      severity: 'error',
+      line: 1,
+      message: `Invalid stock/clearance setup: ${invalidSetup.join(', ')}. Depth and clearance checks ran against machine defaults instead.`,
+      fix: 'Pass a finite positive thicknessMm and finite non-negative spoilboardAllowanceMm and safeZMm.',
+    });
+  }
 
   for (const err of parsed.parseErrors) {
     addIssue(issues, {

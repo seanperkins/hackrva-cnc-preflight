@@ -159,6 +159,9 @@ export const TEMPLATES = Object.freeze([
       assertBound(cols * rows, PARAMETRIC_LIMITS.MAX_DOG_GRID, 'Bench dog hole count');
       const startX = (boardW - (cols - 1) * pitch) / 2;
       const startY = (boardH - (rows - 1) * pitch) / 2;
+      if (!Number.isFinite(pitch) || !Number.isFinite(startX) || !Number.isFinite(startY)) {
+        throw new Error('Bench dog grid spacing overflowed finite bounds. Reduce the hole diameter or pitch and try again.');
+      }
 
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {

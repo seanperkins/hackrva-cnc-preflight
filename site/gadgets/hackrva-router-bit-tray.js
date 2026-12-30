@@ -23,7 +23,11 @@
   var rawMargin = finiteVal(p.margin, 0.75 * inch, "Tray border margin");
   var clearance = rawClearance >= 0 ? rawClearance : 0.02 * inch;
   var margin = rawMargin >= 0.2 * inch ? rawMargin : 0.75 * inch;
-  var stockT = loftline.material.thickness > 0 ? loftline.material.thickness : 0.75 * inch;
+  var rawStockT = loftline.material.thickness;
+  if (rawStockT !== undefined && rawStockT !== null && !Number.isFinite(rawStockT)) {
+    throw new Error("Material thickness must be a finite number.");
+  }
+  var stockT = rawStockT > 0 ? rawStockT : 0.75 * inch;
   var pocketDepth = Math.min(stockT * 0.72, 0.5 * inch);
 
   var specs = [

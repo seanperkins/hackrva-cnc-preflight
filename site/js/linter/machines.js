@@ -27,6 +27,8 @@ export const GRBL_UNSUPPORTED_CODES = Object.freeze([
   'G41',
   'G42',
   'G43',
+  'G52',
+  'G54.1',
   'G81',
   'G82',
   'G83',

@@ -17,7 +17,23 @@ const UNMODELED_CODES = new Set([
   'G65', 'G81', 'G82', 'G83', 'G84', 'G85', 'G86', 'G87', 'G88', 'G89', 'M98', 'M99',
 ]);
 
-const NON_MODAL_AXIS_GCODES = new Set([10, 28, 30, 52, 53, 92]);
+const UNMODELED_MODES = Object.freeze({
+  G51: 'scaling',
+  G68: 'coordinate rotation',
+  G93: 'inverse-time feed',
+  G95: 'units-per-revolution feed',
+});
+
+const NON_MODAL_AXIS_CODES = new Set([
+  'G10', 'G28', 'G28.1', 'G30', 'G30.1', 'G52', 'G53', 'G92', 'G92.1', 'G92.2', 'G92.3',
+]);
+const FRAME_SHIFT_CODES = new Set(['G10', 'G52', 'G92', 'G92.1', 'G92.2', 'G92.3']);
+const NON_MODAL_FAMILY_RE = /^G(?:10|28|30|52|53|92)\./;
+const WORK_OFFSET_CODES = new Set([
+  'G54', 'G55', 'G56', 'G57', 'G58', 'G59', 'G59.1', 'G59.2', 'G59.3',
+]);
+const DEFAULT_WORK_OFFSET = 'G54';
+const MAX_EXTENDED_WORK_OFFSET = 300;
 const UNHANDLED_AXIS_LETTERS = new Set(['A', 'B', 'C', 'U', 'V', 'W', 'E']);
 
 export function stripCommentsWithErrors(rawLine) {
@@ -326,13 +342,7 @@ function expandBounds(bounds, x, y, z) {
 }
 
 function finalizeBounds(b) {
-  if (
-    !Number.isFinite(b.minX) || !Number.isFinite(b.maxX) ||
-    !Number.isFinite(b.minY) || !Number.isFinite(b.maxY) ||
-    !Number.isFinite(b.minZ) || !Number.isFinite(b.maxZ)
-  ) {
-    return null;
-  }
+  if (!Number.isFinite(b.minX)) return null;
   return b;
 }
 
@@ -418,7 +428,9 @@ export function parseGcode(source, options = {}) {
     let sawToolChange = false;
     let sawToolNumber = null;
     let sawUnmodeledCode = false;
-    let sawNonModalAxisGcode = false;
+    let nonModalAxisCode = null;
+    let sawExtendedWorkOffset = false;
+    const pWords = [];
     let sawFeedWord = false;
     let sawSpeedWord = false;
     let blockUnitsCode = null;
@@ -486,8 +498,22 @@ export function parseGcode(source, options = {}) {
             message: `${code} is not statically simulated (canned cycle or macro call) — verify manually or expand to G0/G1 moves.`,
           });
         }
-        if (w.value >= 0 && NON_MODAL_AXIS_GCODES.has(Math.trunc(w.value))) {
-          sawNonModalAxisGcode = true;
+        if (NON_MODAL_AXIS_CODES.has(code)) {
+          nonModalAxisCode = code;
+        } else if (NON_MODAL_FAMILY_RE.test(code) || (w.value > 54 && w.value < 60 && code !== 'G54.1' && !WORK_OFFSET_CODES.has(code))) {
+          sawUnmodeledCode = true;
+          parseErrors.push({
+            line: lineNum,
+            reason: 'unmodeled-code',
+            message: `${code} is not a recognized G-code and cannot be statically verified.`,
+          });
+        }
+        if (Object.hasOwn(UNMODELED_MODES, code)) {
+          parseErrors.push({
+            line: lineNum,
+            reason: 'unmodeled-mode',
+            message: `${code} (${UNMODELED_MODES[code]}) changes how later moves are interpreted and is not statically simulated.`,
+          });
         }
         if (code === 'G90' || code === 'G91') {
           blockDistanceCode = recordModalGroup(blockDistanceCode, code, 'distance mode');
@@ -498,8 +524,10 @@ export function parseGcode(source, options = {}) {
         } else if (code === 'G17' || code === 'G18' || code === 'G19') {
           blockPlaneCode = recordModalGroup(blockPlaneCode, code, 'plane');
           state.plane = code === 'G17' ? 'XY' : code === 'G18' ? 'XZ' : 'YZ';
-        } else if (w.value >= 54 && w.value <= 59.9) {
+        } else if (WORK_OFFSET_CODES.has(code)) {
           workOffsets.add(code);
+        } else if (code === 'G54.1') {
+          sawExtendedWorkOffset = true;
         } else if (code === 'G0' || code === 'G1' || code === 'G2' || code === 'G3') {
           blockMotionCode = recordModalGroup(blockMotionCode, code, 'motion mode');
           state.motionMode = code;
@@ -549,6 +577,8 @@ export function parseGcode(source, options = {}) {
         if (state.spindleOn && !blockSpindleCode) {
           spindleEvents.push({ line: lineNum, code: 'S', rpm: state.rpm, on: true });
         }
+      } else if (w.letter === 'P') {
+        pWords.push(w.value);
       } else if (w.letter === 'T') {
         sawToolNumber = Math.round(w.value);
         state.tool = sawToolNumber;
@@ -597,7 +627,39 @@ export function parseGcode(source, options = {}) {
     const isModalArc = (state.motionMode === 'G2' || state.motionMode === 'G3') && hasArcParam;
     const shouldMove = hasAxis || isModalArc;
 
-    if ((shouldMove || hasArcParam) && !state.motionMode && !sawUnmodeledCode && !sawNonModalAxisGcode) {
+    if (sawExtendedWorkOffset) {
+      const p = pWords.length === 1 ? pWords[0] : null;
+      if (Number.isInteger(p) && p >= 1 && p <= MAX_EXTENDED_WORK_OFFSET) {
+        workOffsets.add(`G54.1 P${p}`);
+      } else {
+        parseErrors.push({
+          line: lineNum,
+          reason: 'invalid-work-offset',
+          message: `G54.1 needs exactly one integer P word from 1 to ${MAX_EXTENDED_WORK_OFFSET} to select an extended work offset.`,
+        });
+      }
+    }
+
+    if (nonModalAxisCode) {
+      if (hasArcParam) {
+        parseErrors.push({
+          line: lineNum,
+          reason: 'coordinate-frame',
+          message: `${nonModalAxisCode} block carries I/J/K/R words, which cannot be statically verified.`,
+        });
+      } else if (FRAME_SHIFT_CODES.has(nonModalAxisCode)) {
+        const shifted = ['x', 'y', 'z'].some((axis) => axis in axisUpdates && axisUpdates[axis] !== 0);
+        if (shifted || hasMoved) {
+          parseErrors.push({
+            line: lineNum,
+            reason: 'coordinate-frame',
+            message: shifted
+              ? `${nonModalAxisCode} with a non-zero axis value shifts the work coordinate frame, so later moves cannot be checked against the stock setup.`
+              : `${nonModalAxisCode} after motion re-zeroes the work coordinate frame mid-program, so later moves cannot be checked against the stock setup.`,
+          });
+        }
+      }
+    } else if ((hasAxis || hasArcParam) && !state.motionMode && !sawUnmodeledCode) {
       parseErrors.push({
         line: lineNum,
         reason: 'missing-motion-mode',
@@ -605,7 +667,7 @@ export function parseGcode(source, options = {}) {
       });
     }
 
-    if (shouldMove && state.motionMode && !sawUnmodeledCode) {
+    if (shouldMove && state.motionMode && !sawUnmodeledCode && !nonModalAxisCode) {
       const from = { ...state.pos };
       const to = { ...state.pos };
       let coordOverflow = false;
@@ -707,6 +769,7 @@ export function parseGcode(source, options = {}) {
         units: activeUnits,
       };
       moves.push(move);
+      if (workOffsets.size === 0) workOffsets.add(DEFAULT_WORK_OFFSET);
       state.pos = to;
       hasMoved = true;
 

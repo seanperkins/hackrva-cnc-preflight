@@ -294,6 +294,150 @@ test('property: duplicate words, conflicting modals, missing motion mode, and nu
   }
 });
 
+test('property: coordinate-frame shifts, unknown dotted codes, unmodeled modes, and multi-WCS programs fail closed', () => {
+  const wrap = (body) => `G21 G90\nM3 S16000\nG0 Z5\n${body}\nM5\nM30`;
+  const reasons = (res) => res.parsed.parseErrors.map((e) => e.reason);
+
+  for (const shift of ['G92 Z45', 'G92 Z50', 'G10 L20 P1 Z50', 'G10 L2 P1 X0 Y0 Z-0.001', 'G52 Z-50', 'G92.1 X5']) {
+    for (const src of [
+      `G21 G90\n${shift}\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`,
+      wrap(`G1 X10 F300\n${shift}\nG1 X20`),
+    ]) {
+      const res = validateGcode(src, { machineId: 'avid-pro6096' });
+      assert.equal(res.summary.passed, false, `expected frame shift "${shift}" to fail closed`);
+      assert.ok(reasons(res).includes('coordinate-frame'), `expected coordinate-frame for "${shift}"`);
+    }
+  }
+
+  for (const rezero of ['G92 X0', 'G92 X0 Y0 Z0', 'G10 L20 P1 X0 Y0 Z0', 'G52 X0 Y0', 'G92.1', 'G92.2', 'G92.3']) {
+    const res = validateGcode(wrap(`G0 X700\n${rezero}\nG0 X700`), { machineId: 'xcarve' });
+    assert.equal(res.summary.passed, false, `expected mid-program "${rezero}" to fail closed`);
+    assert.ok(reasons(res).includes('coordinate-frame'));
+  }
+
+  for (const block of ['G53 G0 Z-200', 'G53 Z-200', 'G28 Z-200', 'G30 G91 Z0', 'G53 G1 X500 Y500 F100']) {
+    const before = parseGcode(wrap('G0 X10 Y10'));
+    const after = parseGcode(wrap(`G0 X10 Y10\n${block}\nG90`));
+    assert.equal(after.moves.length, before.moves.length, `"${block}" fabricated a work-coordinate move`);
+    assert.deepEqual(after.bounds, before.bounds, `"${block}" changed work-coordinate bounds`);
+    const follow = parseGcode(wrap(`G0 X10 Y10\n${block}\nG90 G0 X11`));
+    assert.deepEqual(follow.moves.at(-1).from, { x: 10, y: 10, z: 5 }, `"${block}" overwrote the tracked position`);
+  }
+
+  for (const block of ['G53.9 Z-500', 'G28.5 Z0', 'G92.4 X0', 'G10.1 X0', 'G52.2 X0', 'G30.2 Z0', 'G55.5', 'G59.9']) {
+    for (const src of [wrap(block), `G21 G90\n${block}\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`]) {
+      const res = validateGcode(src, { machineId: 'avid-pro6096' });
+      assert.equal(res.summary.passed, false, `expected unknown dotted code "${block}" to fail closed`);
+      assert.ok(reasons(res).includes('unmodeled-code'), `expected unmodeled-code for "${block}"`);
+    }
+  }
+  const dottedInMotion = parseGcode(wrap('G53.9 Z-500'));
+  assert.equal(dottedInMotion.moves.length, 1, 'G53.9 must not run as a work-coordinate move');
+
+  for (const block of ['G53 I999 R999', 'G28 R5', 'G92 X0 I1', 'G10 L1 P1 R3']) {
+    for (const src of [wrap(block), `G21 G90\n${block}\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`]) {
+      const res = validateGcode(src, { machineId: 'avid-pro6096' });
+      assert.equal(res.summary.passed, false, `expected arc words on "${block}" to fail closed`);
+      assert.ok(reasons(res).includes('coordinate-frame'), `expected coordinate-frame for "${block}"`);
+    }
+  }
+
+  for (const mode of ['G93', 'G95', 'G51 X2 Y2 Z2', 'G51', 'G68 X0 Y0 R45', 'G68']) {
+    const res = validateGcode(`G21 G90\n${mode}\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`, { machineId: 'avid-pro6096' });
+    assert.equal(res.summary.passed, false, `expected unmodeled mode "${mode}" to fail closed`);
+    assert.ok(reasons(res).includes('unmodeled-mode'), `expected unmodeled-mode for "${mode}"`);
+  }
+
+  for (const code of ['G52 X0 Y0', 'G54.1 P1']) {
+    const src = `G21 G90\n${code}\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`;
+    assert.equal(validateGcode(src, { machineId: 'avid-pro6096' }).summary.passed, true, `${code} should pass on Mach4`);
+    const grbl = validateGcode(src, { machineId: 'xcarve' });
+    assert.ok(issueIds(grbl).has('controller-unsupported'), `${code} should be unsupported on GRBL`);
+  }
+
+  const multiWcs = (src) => validateGcode(src, { machineId: 'avid-pro6096' });
+  const implicitDefault = multiWcs('G21 G90\nM3 S16000\nG0 Z5\nG1 X10 F300\nG55\nG1 X20\nM5\nM30');
+  assert.deepEqual(implicitDefault.parsed.workOffsets, ['G54', 'G55']);
+  assert.equal(implicitDefault.summary.passed, false);
+  assert.match(implicitDefault.issues.find((i) => i.id === 'parse-error').message, /multiple work coordinate offsets \(G54, G55\)/);
+
+  const explicitSingle = multiWcs('G21 G90 G55\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30');
+  assert.deepEqual(explicitSingle.parsed.workOffsets, ['G55']);
+  assert.equal(explicitSingle.summary.passed, true);
+  assert.deepEqual(parseGcode('G21 G90\nM3 S16000').workOffsets, [], 'no motion must not invent an implicit work offset');
+  assert.deepEqual(parseGcode('G21 G90\nG0 Z5').workOffsets, ['G54']);
+
+  const extendedSwitch = multiWcs('G21 G90 G54.1 P1\nM3 S16000\nG0 Z5\nG1 X10 F300\nG54.1 P2\nG1 X20\nM5\nM30');
+  assert.deepEqual(extendedSwitch.parsed.workOffsets, ['G54.1 P1', 'G54.1 P2']);
+  assert.equal(extendedSwitch.summary.passed, false);
+  const extendedSame = multiWcs('G21 G90 G54.1 P7\nM3 S16000\nG0 Z5\nG1 X10 F300\nG54.1 P7\nG1 X20\nM5\nM30');
+  assert.deepEqual(extendedSame.parsed.workOffsets, ['G54.1 P7']);
+  assert.equal(extendedSame.summary.passed, true);
+  assert.equal(multiWcs('G21 G90 G54.1 P300\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30').summary.passed, true);
+
+  for (const badP of ['G54.1', 'G54.1 P0', 'G54.1 P1.5', 'G54.1 P-1', 'G54.1 P301', 'G54.1 P1 P2']) {
+    const res = multiWcs(`G21 G90 ${badP}\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`);
+    assert.equal(res.summary.passed, false, `expected "${badP}" to fail closed`);
+    assert.ok(reasons(res).includes('invalid-work-offset'), `expected invalid-work-offset for "${badP}"`);
+  }
+});
+
+test('property: explicitly supplied invalid setup options raise invalid-setup while checks stay finite', () => {
+  const src = 'G21 G90\nM3 S16000\nG0 Z5\nG1 Z-100 F300\nM5\nT2 M6\nM30';
+  const invalidCases = [
+    { thicknessMm: Infinity },
+    { thicknessMm: Number.NaN },
+    { thicknessMm: 0 },
+    { thicknessMm: -5 },
+    { thicknessMm: '18' },
+    { thicknessMm: null },
+    { spoilboardAllowanceMm: Infinity },
+    { spoilboardAllowanceMm: -0.1 },
+    { spoilboardAllowanceMm: '0.5' },
+    { safeZMm: Infinity },
+    { safeZMm: -1 },
+    { safeZMm: null },
+    { thicknessMm: 1e308, spoilboardAllowanceMm: 1e308 },
+    { zZero: 'spoilboard', thicknessMm: 1e308, safeZMm: 1e308 },
+  ];
+  for (const extra of invalidCases) {
+    const res = validateGcode(src, { machineId: 'avid-pro6096', ...extra });
+    const setup = res.issues.filter((i) => i.id === 'invalid-setup');
+    assert.equal(setup.length, 1, `expected one invalid-setup issue for ${JSON.stringify(extra)}`);
+    assert.equal(setup[0].severity, 'error');
+    assert.equal(res.summary.passed, false);
+    assert.ok(Number.isFinite(res.maxCutDepthLimitMm) && Number.isFinite(res.stockTopMm) && Number.isFinite(res.stockBottomMm));
+    for (const issue of res.issues.filter((i) => i.id !== 'invalid-setup')) {
+      assert.ok(!/Infinity|NaN/.test(issue.message), `non-finite text leaked into ${issue.id}: ${issue.message}`);
+    }
+  }
+
+  const safeOverflow = validateGcode(src, { machineId: 'avid-pro6096', zZero: 'spoilboard', thicknessMm: 1e308, safeZMm: 1e308 });
+  assert.match(safeOverflow.issues.find((i) => i.id === 'invalid-setup').message, /thicknessMm \+ safeZMm \(overflow\)/);
+  assert.equal(safeOverflow.stockTopMm, 1e308);
+  const tcWarn = safeOverflow.issues.find((i) => i.id === 'unsafe-tool-change');
+  assert.ok(tcWarn, 'tool change below the fallback safe clearance must still warn');
+  assert.ok(!/Infinity|NaN/.test(tcWarn.message + tcWarn.fix), `non-finite safe clearance leaked: ${tcWarn.message}`);
+
+  const depthOverflow = validateGcode(src, { machineId: 'avid-pro6096', thicknessMm: 1e308, spoilboardAllowanceMm: 1e308 });
+  assert.match(depthOverflow.issues.find((i) => i.id === 'invalid-setup').message, /thicknessMm \+ spoilboardAllowanceMm \(overflow\)/);
+  assert.ok(issueIds(depthOverflow).has('spoilboard-gouge'));
+
+  for (const okOpts of [undefined, {}, { thicknessMm: 18, spoilboardAllowanceMm: 0, safeZMm: 0 }, { thicknessMm: undefined }]) {
+    const res = validateGcode('G21 G90\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30', okOpts);
+    assert.ok(!issueIds(res).has('invalid-setup'), `unexpected invalid-setup for ${JSON.stringify(okOpts)}`);
+    assert.equal(res.summary.passed, true);
+  }
+
+  for (const badOptions of [null, 5, 'opts']) {
+    const parsed = parseGcode('G21 G90\nG0 X10 Y10 Z5', badOptions);
+    assert.equal(parsed.moves.length, 1);
+    assert.equal(parsed.detectedUnits, 'mm');
+    assert.ok(Number.isFinite(parsed.estimatedMinutes) && parsed.estimatedMinutes > 0);
+  }
+  assert.equal(parseGcode('G0 X1', null).moves[0].to.x, 1, 'null options must fall back to millimetres');
+});
+
 test('property: adversarial fuzzer never throws or produces non-finite bounds/metrics across 250 random programs', () => {
   const rand = mulberry32(404);
   const vocab = [
@@ -473,6 +617,7 @@ test('property: safety validator catches spoilboard gouge, spindle-off cut, rapi
     safeZMm: Infinity,
   });
   assert.ok(issueIds(infOpts).has('spoilboard-gouge'));
+  assert.ok(issueIds(infOpts).has('invalid-setup'));
   const tcWarn = infOpts.issues.find((i) => i.id === 'unsafe-tool-change');
   assert.ok(tcWarn && !tcWarn.message.includes('Infinity'), `expected finite safe clearance in tool change warning, got: ${tcWarn?.message}`);
 
@@ -483,6 +628,7 @@ test('property: safety validator catches spoilboard gouge, spindle-off cut, rapi
     safeZMm: 1e308,
   });
   assert.ok(issueIds(sumOverflow).has('spoilboard-gouge'));
+  assert.ok(issueIds(sumOverflow).has('invalid-setup'));
 
   for (const protoKey of ['constructor', '__proto__', 'toString', 'valueOf']) {
     const res = validateGcode('G21 G90\nM3 S35000\nG0 Z5\nG1 Z-100 F5000\nG1 X99999 F5000\nM5\nM30', {
@@ -604,6 +750,10 @@ test('property: all 5 parametric templates produce non-overlapping finite DXF/SV
 
   const box = TEMPLATES.find((t) => t.id === 'dogbone-finger-box');
   assert.throws(
+    () => TEMPLATES.find((t) => t.id === 'bench-dog-grid').generate({ boardWidth: 1.7e308, boardHeight: 1.7e308, holeDiameter: 1.5e308, pitch: 4, margin: 0.8e308 }, 'inch'),
+    /spacing overflowed finite bounds/,
+  );
+  assert.throws(
     () => box.generate({ boxWidth: 1e308, boxDepth: 6, boxHeight: 4, thickness: 0.5, fingerWidth: 1e308, clearance: 0.01, bitDiameter: 0.25, includeLid: 1 }, 'inch'),
     /overflowed finite bounds/,
   );
@@ -673,8 +823,11 @@ test('property: DXF/SVG exporters escape hostile titles, reject invalid layers, 
     assert.throws(() => toDxfR12(drawing));
     assert.throws(() => toSvg(drawing));
   }
-  assert.throws(() => toSvg({ title: 'SubQuantumIn', units: 'inch', entities: [{ type: 'circle', layer: 'DRILL', cx: 1, cy: 1, r: 0.00004 }] }));
-  assert.throws(() => toDxfR12({ title: 'SubQuantumIn', units: 'inch', entities: [{ type: 'circle', layer: 'DRILL', cx: 1, cy: 1, r: 0.00004 }] }));
+  const inchCircle = (r) => ({ title: 'SubQuantumIn', units: 'inch', entities: [{ type: 'circle', layer: 'DRILL', cx: 1, cy: 1, r }] });
+  assert.throws(() => toSvg(inchCircle(0.00004)), /positive at export precision/);
+  assert.throws(() => toDxfR12(inchCircle(0.00004)), /positive at export precision/);
+  assert.match(toSvg(inchCircle(0.0004)), /r="0\.0004"/);
+  assert.match(toDxfR12(inchCircle(0.0004)), /\r\n0\.0004\r\n/);
 
   for (const protoLayer of ['constructor', '__proto__', 'toString', 'valueOf', 'hasOwnProperty']) {
     const drawing = { title: 'ProtoLayer', units: 'mm', entities: [{ type: 'circle', layer: protoLayer, cx: 10, cy: 10, r: 5 }] };
@@ -718,7 +871,7 @@ test('property: DXF/SVG exporters escape hostile titles, reject invalid layers, 
 });
 
 test('property: all 3 LoftLine gadgets enforce finiteness, non-overlapping holes, and safe geometry across hostile & valid params', () => {
-  const runGadget = (file, overrides, units = 'inch') => {
+  const runGadget = (file, overrides, units = 'inch', material = {}, depths = []) => {
     const source = fs.readFileSync(path.join(GADGET_DIR, file), 'utf8');
     const factor = units === 'mm' ? 25.4 : 1;
     const shapes = [];
@@ -726,7 +879,7 @@ test('property: all 3 LoftLine gadgets enforce finiteness, non-overlapping holes
       units,
       inch: factor,
       mm: units === 'inch' ? 1 / 25.4 : 1,
-      material: { width: 48 * factor, height: 48 * factor, thickness: 0.75 * factor, zZero: 'top', safeZ: 0.25 * factor },
+      material: { width: 48 * factor, height: 48 * factor, thickness: 0.75 * factor, zZero: 'top', safeZ: 0.25 * factor, ...material },
       params: {
         boardWidth: 24 * factor, boardHeight: 24 * factor, holeDiameter: 0.75 * factor, pitch: 4 * factor, margin: 2 * factor,
         halfCount: 6, quarterCount: 8, eighthCount: 8, er20Count: 4, clearance: 0.02 * factor,
@@ -759,7 +912,10 @@ test('property: all 3 LoftLine gadgets enforce finiteness, non-overlapping holes
           close() { return this; },
         };
       },
-      addToolpath: () => 't0',
+      addToolpath: (kind, ids, toolpath) => {
+        depths.push(toolpath.depth);
+        return 't0';
+      },
       message: () => {},
     };
     const sandbox = vm.createContext({ loftline, console: { log() {}, warn() {}, error() {} } });
@@ -780,6 +936,22 @@ test('property: all 3 LoftLine gadgets enforce finiteness, non-overlapping holes
     }
   }
   assert.throws(() => runGadget('hackrva-bench-dog-grid.js', { boardWidth: Infinity, pitch: Infinity }), /finite number/);
+  assert.throws(
+    () => runGadget('hackrva-bench-dog-grid.js', { boardWidth: 1.7e308, boardHeight: 1.7e308, holeDiameter: 1.5e308, pitch: 0, margin: 0.8e308 }),
+    /spacing overflowed finite bounds/,
+  );
+  assert.throws(
+    () => runGadget('hackrva-bench-dog-grid.js', { boardWidth: 1.7e308, boardHeight: 1.7e308, holeDiameter: 1.5e308, pitch: 4, margin: 0.8e308 }),
+    /do not overlap/,
+  );
+  for (const file of ['hackrva-bench-dog-grid.js', 'hackrva-router-bit-tray.js']) {
+    for (const badThickness of [Infinity, -Infinity, Number.NaN, '0.75']) {
+      assert.throws(() => runGadget(file, {}, 'inch', { thickness: badThickness }), /Material thickness must be a finite number/);
+    }
+    const depths = [];
+    runGadget(file, {}, 'inch', { thickness: undefined }, depths);
+    assert.ok(depths.length > 0 && depths.every((d) => Number.isFinite(d) && d > 0), `${file} forwarded a non-finite toolpath depth`);
+  }
   assert.throws(() => runGadget('hackrva-router-bit-tray.js', { halfCount: 4, clearance: 1.0 }), /holes overlap/);
   const singleHoleGadget = runGadget('hackrva-router-bit-tray.js', { halfCount: 1, quarterCount: 0, eighthCount: 0, er20Count: 0, clearance: 1.0 });
   assert.equal(singleHoleGadget.filter((s) => s.kind === 'circle').length, 1);

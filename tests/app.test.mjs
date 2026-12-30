@@ -255,10 +255,32 @@ test('app handlers keep verdict, file reads, templates, and setup checks fail-cl
   byId.get('btn-run-lint').dispatch('click');
   assert.match(byId.get('verdict-title').textContent, /INVALID SETUP/);
   byId.get('rpm-min').value = '6000';
+  byId.get('setup-units').value = 'inch';
   byId.get('stock-thickness').value = '1e308';
   byId.get('btn-run-lint').dispatch('click');
   assert.match(byId.get('verdict-title').textContent, /INVALID SETUP/);
+  assert.equal(byId.get('verdict-sub').textContent, 'Stock thickness exceeds finite numeric range.');
   byId.get('stock-thickness').value = '0.75';
+  byId.get('safe-z').value = '1e308';
+  byId.get('btn-run-lint').dispatch('click');
+  assert.equal(byId.get('verdict-sub').textContent, 'Safe Z clearance exceeds finite numeric range.');
+  byId.get('safe-z').value = '0.25';
+
+  // Individually finite mm values whose sum overflows are rejected before linting
+  byId.get('setup-units').value = 'mm';
+  byId.get('stock-thickness').value = '1e308';
+  byId.get('spoilboard-allow').value = '1e308';
+  byId.get('btn-run-lint').dispatch('click');
+  assert.match(byId.get('verdict-title').textContent, /INVALID SETUP/);
+  assert.equal(byId.get('verdict-sub').textContent, 'Combined stock and clearance values exceed finite numeric range.');
+  byId.get('spoilboard-allow').value = '0.5';
+  byId.get('safe-z').value = '1e308';
+  byId.get('btn-run-lint').dispatch('click');
+  assert.equal(byId.get('verdict-sub').textContent, 'Combined stock and clearance values exceed finite numeric range.');
+  byId.get('safe-z').value = '0.25';
+  byId.get('spoilboard-allow').value = '0.02';
+  byId.get('stock-thickness').value = '0.75';
+  byId.get('setup-units').value = 'inch';
 
   // >10 MB upload clears source and stays rejected on Run
   byId.get('btn-sample-clean').dispatch('click');
