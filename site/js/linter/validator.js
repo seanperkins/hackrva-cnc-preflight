@@ -248,6 +248,18 @@ export function validateGcode(source, options = {}) {
     }
   }
 
+  for (const rapid of parsed.machineRapids) {
+    if (rapid.zMm < stockTopMm - TOL_MM) {
+      addIssue(issues, {
+        id: 'rapid-into-stock',
+        severity: 'error',
+        line: rapid.line,
+        message: `${rapid.code} homing/machine-coordinate X/Y rapid starts below stock top (Z=${formatLength(rapid.zMm, rapid.units)} < ${formatLength(stockTopMm, rapid.units)}).`,
+        fix: `Retract Z to safe height (${formatLength(safeClearZMm, rapid.units)}) or home Z first before moving X/Y to a machine position.`,
+      });
+    }
+  }
+
   if (parsed.bounds) {
     const spanX = parsed.bounds.maxX - parsed.bounds.minX;
     const spanY = parsed.bounds.maxY - parsed.bounds.minY;

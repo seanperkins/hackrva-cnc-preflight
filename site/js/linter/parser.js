@@ -373,6 +373,7 @@ export function parseGcode(source, options = {}) {
   const toolChanges = [];
   const spindleEvents = [];
   const programEndLines = [];
+  const machineRapids = [];
   const workOffsets = new Set();
   const unknownAxes = new Set();
   const bounds = emptyBounds();
@@ -638,6 +639,7 @@ export function parseGcode(source, options = {}) {
         workOffsets.add(code);
       } else if (takesP && selectorPValid) {
         workOffsets.add(`${code} P${selectorP}`);
+        if (code === 'G59') codes.push({ line: lineNum, code: 'G59 P' });
       } else {
         parseErrors.push({
           line: lineNum,
@@ -652,7 +654,9 @@ export function parseGcode(source, options = {}) {
     const frameError = (message) => parseErrors.push({ line: lineNum, reason: 'coordinate-frame', message });
     const namedAxes = AXES.filter((axis) => axis in axisUpdates);
     const nonModalCode = nonModalCodes[0];
+    const namesLateralAxis = 'x' in axisUpdates || 'y' in axisUpdates;
     let rapidWaypoint = false;
+    let lateralMachineRapid = false;
     let homedAxes = [];
 
     if (nonModalCodes.length > 1) {
@@ -677,15 +681,20 @@ export function parseGcode(source, options = {}) {
         frameError('G53 machine-coordinate move in G91 incremental mode cannot be statically verified.');
       } else if (axisUpdates.z < 0) {
         frameError('G53 move to a machine Z below 0 cannot be checked against the stock setup.');
-      } else if (state.spindleOn && ('x' in axisUpdates || 'y' in axisUpdates)) {
+      } else if (state.spindleOn && namesLateralAxis) {
         frameError('G53 machine-coordinate X/Y move with the spindle running cannot be checked against the stock setup.');
       } else {
         homedAxes = namedAxes;
+        lateralMachineRapid = namesLateralAxis;
+      }
+    } else if (nonModalCode === 'G28.1' || nonModalCode === 'G30.1') {
+      if (hasMoved || namedAxes.some((axis) => axisUpdates[axis] !== 0)) {
+        frameError(`${nonModalCode} after motion or with a non-zero axis value stores or homes to a reference position that cannot be statically verified.`);
       }
     } else if (nonModalCode) {
-      const isWaypointMove = nonModalCode === 'G28' || nonModalCode === 'G30';
-      rapidWaypoint = isWaypointMove && namedAxes.some((axis) => state.distanceMode === 'absolute' || axisUpdates[axis] !== 0);
+      rapidWaypoint = namedAxes.some((axis) => state.distanceMode === 'absolute' || axisUpdates[axis] !== 0);
       homedAxes = namedAxes.length > 0 ? namedAxes : AXES;
+      lateralMachineRapid = namedAxes.length === 0 || namesLateralAxis;
     } else if ((hasAxis || hasArcParam) && !state.motionMode && !sawUnmodeledCode) {
       parseErrors.push({
         line: lineNum,
@@ -845,6 +854,9 @@ export function parseGcode(source, options = {}) {
       }
     }
 
+    if (lateralMachineRapid && !unknownAxes.has('z')) {
+      machineRapids.push({ line: lineNum, code: nonModalCode, zMm: state.pos.z, units: activeUnits });
+    }
     for (const axis of homedAxes) unknownAxes.add(axis);
   }
 
@@ -856,6 +868,7 @@ export function parseGcode(source, options = {}) {
     toolChanges,
     spindleEvents,
     programEndLines,
+    machineRapids,
     workOffsets: Array.from(workOffsets),
     hasUnits,
     detectedUnits: state.units ?? defaultUnits,

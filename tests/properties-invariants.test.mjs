@@ -366,7 +366,7 @@ test('property: G28/G30 waypoints are simulated as rapids and G53 machine moves 
 
   const staleZ = lint(wrap('G53 G0 Z-150\nG1 X300 F2000'));
   assert.equal(staleZ.summary.passed, false);
-  for (const retract of ['G53 G0 Z0', 'G53 Z0', 'G28 G91 Z0.', 'G28 Z5', 'G30 G91 Z0', 'G28', 'G28.1 Z0', 'G30.1']) {
+  for (const retract of ['G53 G0 Z0', 'G53 Z0', 'G28 G91 Z0.', 'G28 Z5', 'G30 G91 Z0']) {
     const cutAfter = lint(wrap(`${retract}\nG90\nG1 X300 F2000`));
     assert.equal(cutAfter.summary.passed, false, `expected a cut after "${retract}" without re-establishing Z to fail closed`);
     assert.ok(reasons(cutAfter).includes('unknown-position'), `expected unknown-position after "${retract}"`);
@@ -383,6 +383,54 @@ test('property: G28/G30 waypoints are simulated as rapids and G53 machine moves 
   const zeroIncrement = lint(wrap('G53 G0 Z0\nG91 G0 Z0\nG90 G1 X10 F300'));
   assert.ok(reasons(zeroIncrement).includes('unknown-position'), 'a zero incremental move must not re-establish an unknown axis');
   assert.equal(parseGcode(wrap('G28.1 Z-40\nG30.1 Z-40')).moves.length, 1, 'G28.1/G30.1 store a reference and must not be simulated as moves');
+
+  for (const store of ['G28.1', 'G30.1', 'G28.1 Z0', 'G30.1 X0 Y0 Z0']) {
+    const midCut = lint(`G21 G90\nM3 S16000\nG0 Z5\nG1 Z-10 F300\n${store}\nG0 X200 Y200\nG0 Z5\nM5\nM30`);
+    assert.equal(midCut.summary.passed, false, `expected mid-program "${store}" to fail closed`);
+    assert.ok(reasons(midCut).includes('coordinate-frame'), `expected coordinate-frame for mid-program "${store}"`);
+    assert.ok(issueIds(midCut).has('rapid-into-stock'), `"${store}" must not lift the simulated Z out of the cut`);
+    assert.deepEqual(midCut.parsed.moves.find((m) => m.to.x === 200).from, { x: 0, y: 0, z: -10 });
+  }
+  for (const store of ['G28.1 Z5', 'G30.1 X-1', 'G28.1 Z-40']) {
+    const res = lint(`G21 G90\n${store}\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`);
+    assert.ok(reasons(res).includes('coordinate-frame'), `expected non-zero "${store}" preamble to fail closed`);
+  }
+  for (const store of ['G28.1', 'G30.1', 'G28.1 Z0', 'G30.1 X0 Y0 Z0']) {
+    const res = lint(`G21 G90\n${store}\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`);
+    assert.equal(res.summary.passed, true, `expected zero "${store}" preamble to pass and leave the position known, got ${JSON.stringify(res.issues)}`);
+  }
+
+  const setups = [
+    { name: 'top', opts: { machineId: 'avid-pro6096', zZero: 'top', thicknessMm: 18 }, safe: 5, buried: -3 },
+    { name: 'spoilboard', opts: { machineId: 'avid-pro6096', zZero: 'spoilboard', thicknessMm: 18 }, safe: 25, buried: 5 },
+  ];
+  for (const { name, opts, safe, buried } of setups) {
+    const cutThen = (tail) => `G21 G90\nM3 S16000\nG0 Z${safe}\nG0 X10 Y10\nG1 Z${buried} F100\n${tail}\nM30`;
+    for (const lateral of [
+      'M5\nG53 G0 X100 Y100', 'M5\nG53 G0 X0', 'M5\nG53 G0 Y0 Z0', 'M5\nG91 G28 X0 Y0\nG90', 'M5\nG91 G28 X0 Y0 Z0\nG90',
+      'M5\nG28', 'M5\nG30', 'M5\nG91 G30 Y0\nG90', 'G28', 'G91 G28 X0 Y0\nG90\nM5',
+    ]) {
+      const res = validateGcode(cutThen(lateral), opts);
+      assert.equal(res.summary.passed, false, `[${name}] expected buried lateral homing "${lateral}" to fail closed`);
+      assert.ok(issueIds(res).has('rapid-into-stock'), `[${name}] expected rapid-into-stock for "${lateral}", got ${JSON.stringify(res.issues)}`);
+      assert.equal(res.parsed.machineRapids.at(-1).zMm, buried);
+    }
+    for (const safeTail of [
+      `G0 Z${safe}\nM5\nG53 G0 X0 Y0`,
+      `G0 Z${safe}\nM5\nG28`,
+      `G0 Z${safe}\nM5\nG91 G28 X0 Y0\nG90`,
+      `G0 Z${safe}\nM5\nG28 X10 Y10 Z${safe}`,
+      'G53 G0 Z0\nM5\nG53 G0 X0 Y0',
+      'G28 G91 Z0.\nG90\nM5\nG28 G91 X0. Y0.\nG90',
+      'G28 G91 Z0.\nG90\nM5',
+      'G91 G30 Z0\nG90\nM5\nG30',
+    ]) {
+      const res = validateGcode(cutThen(safeTail), opts);
+      assert.equal(res.summary.passed, true, `[${name}] expected retract-first tail "${safeTail}" to pass, got ${JSON.stringify(res.issues)}`);
+    }
+    const waypointLift = validateGcode(cutThen(`M5\nG28 Z${safe}`), opts);
+    assert.equal(waypointLift.parsed.machineRapids.length, 0, `[${name}] a Z-only G28 has no lateral leg`);
+  }
   const homedXy = lint(wrap('M5\nG53 G0 X0 Y0\nM3 S16000\nG1 Z-3 F300'));
   assert.ok(reasons(homedXy).includes('unknown-position'), 'a plunge at unknown X/Y must fail closed');
 
@@ -469,6 +517,18 @@ test('property: unknown dotted codes, unmodeled modes, and multi-WCS programs fa
   const legacySame = multiWcs('G21 G90 G59 P7\nM3 S16000\nG0 Z5\nG1 X10 F300\nG59 P7\nG1 X20\nM5\nM30');
   assert.deepEqual(legacySame.parsed.workOffsets, ['G59 P7']);
   assert.equal(legacySame.summary.passed, true);
+
+  const grblSrc = (select) => `G21 G90 ${select}\nM3 S16000\nG0 Z5\nG1 X10 F300\nM5\nM30`;
+  for (const select of ['G59.1', 'G59.2', 'G59.3', 'G59 P7', 'G54.1 P1']) {
+    assert.equal(multiWcs(grblSrc(select)).summary.passed, true, `${select} should pass on Mach4`);
+    const grbl = validateGcode(grblSrc(select), { machineId: 'xcarve' });
+    assert.equal(grbl.summary.passed, false, `${select} must fail on GRBL`);
+    assert.ok(issueIds(grbl).has('controller-unsupported'), `${select} should be unsupported on GRBL`);
+  }
+  assert.equal(parseGcode(grblSrc('G54.1 P1')).codes.some((c) => c.code === 'G59 P'), false, 'only G59 is reported as a P-qualified G59');
+  for (const select of ['G54', 'G59']) {
+    assert.equal(validateGcode(grblSrc(select), { machineId: 'xcarve' }).summary.passed, true, `${select} is native GRBL`);
+  }
 
   for (const badP of [
     'G54.1', 'G54.1 P0', 'G54.1 P1.5', 'G54.1 P-1', 'G54.1 P301', 'G54.1 P1 P2',
